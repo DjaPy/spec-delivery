@@ -1,0 +1,246 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	readyTasks = "## 1. Impl\n\n- [x] сделано\n- [x] и это\n\n## Review\n\n- [x] ревью\n\n" +
+		"## Open questions\n\n- [ ] вопрос человеку\n"
+	openTasks = "## 1. Impl\n\n- [ ] не сделано\n\n## Review\n\n- [ ] ревью\n"
+)
+
+func fixture(t *testing.T, changes map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, tasks := range changes {
+		dir := filepath.Join(root, "openspec", "changes", name)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "tasks.md"), []byte(tasks), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "proposal.md"),
+			[]byte("## Mode\n\ninteractive\n"), 0o600))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "openspec", "changes", "archive"), 0o755))
+	return root
+}
+
+func exec(t *testing.T, args ...string) (stdout string, code int, err error) {
+	t.Helper()
+	var out bytes.Buffer
+
+	cmd := NewRoot("test")
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+
+	err = cmd.Execute()
+	return out.String(), codeOf(err), err
+}
+
+func codeOf(err error) int {
+	if err == nil {
+		return CodeOK
+	}
+	var exit ExitError
+	if errors.As(err, &exit) {
+		return exit.Code
+	}
+	return CodeUsage
+}
+
+func TestStatusListsActiveChanges(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks, "beta": openTasks})
+
+	stdout, code, _ := exec(t, "status", "--root", root)
+	require.Equal(t, CodeOK, code)
+
+	assert.Contains(t, stdout, "alpha")
+	assert.Contains(t, stdout, "beta")
+	assert.NotContains(t, stdout, "archive")
+}
+
+func TestStatusFindsRootFromSubdirectory(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+	sub := filepath.Join(root, "internal", "deep")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	t.Chdir(sub)
+
+	stdout, code, _ := exec(t, "status")
+	require.Equal(t, CodeOK, code)
+	assert.Contains(t, stdout, "alpha")
+}
+
+func TestStatusWithoutRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	_, code, _ := exec(t, "status")
+	assert.Equal(t, CodeNoRoot, code)
+}
+
+func TestStatusUnknownChange(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+
+	_, code, err := exec(t, "status", "missing", "--root", root)
+	assert.Equal(t, CodeNotFound, code)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "alpha", "в ошибке перечислены существующие имена")
+}
+
+func TestRootFlagDoesNotSearchUpwards(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+	sub := filepath.Join(root, "internal", "deep")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	_, code, err := exec(t, "status", "--root", sub)
+	assert.Equal(t, CodeNoRoot, code)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), sub)
+}
+
+func TestUnreadableTasksFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("под root права доступа не ограничивают чтение")
+	}
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+	tasks := filepath.Join(root, "openspec", "changes", "alpha", "tasks.md")
+	require.NoError(t, os.Chmod(tasks, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(tasks, 0o600) })
+
+	_, code, _ := exec(t, "status", "--root", root)
+	assert.Equal(t, CodeReadError, code)
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("вывод недоступен")
+}
+
+func TestOutputFailureIsNotAReadError(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+
+	cmd := NewRoot("test")
+	cmd.SetOut(failingWriter{})
+	cmd.SetErr(failingWriter{})
+	cmd.SetArgs([]string{"status", "--root", root})
+
+	assert.Equal(t, CodeIOError, codeOf(cmd.Execute()), "сбой вывода — не нечитаемый артефакт")
+}
+
+func TestUnclosedFenceMakesVerdictUnknown(t *testing.T) {
+	broken := "## 1. Impl\n\n- [x] сделано\n\n```\nпример\n\n## Acceptance fixes\n\n- [ ] правка\n"
+	root := fixture(t, map[string]string{"alpha": broken})
+
+	stdout, code, _ := exec(t, "status", "--root", root)
+	require.Equal(t, CodeOK, code)
+	assert.Contains(t, stdout, "невыводимо: unclosed-fence")
+	assert.NotContains(t, stdout, "готов\n", "скрытая открытая задача не делает change готовым")
+}
+
+func TestNotReadyChangeIsNotAnError(t *testing.T) {
+	root := fixture(t, map[string]string{"beta": openTasks})
+
+	stdout, code, _ := exec(t, "status", "beta", "--root", root)
+	assert.Equal(t, CodeOK, code)
+	assert.Contains(t, stdout, "не готов")
+}
+
+func TestUnknownFlag(t *testing.T) {
+	_, code, err := exec(t, "status", "--bogus")
+	assert.Equal(t, CodeUsage, code)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bogus")
+}
+
+func TestHumanOutputSeparatesAgentAndHumanWork(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+
+	stdout, code, _ := exec(t, "status", "--root", root)
+	require.Equal(t, CodeOK, code)
+
+	assert.Contains(t, stdout, "работа агента:  закрыта (3)")
+	assert.Contains(t, stdout, "работа человека: открыто 1 из 1")
+	assert.NotContains(t, stdout, "3/4")
+	assert.NotContains(t, stdout, "\x1b[") // стили сняты, вывод не в терминал
+}
+
+func TestStatusJSON(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks, "beta": "## Notes\n\n- [ ] чужой раздел\n"})
+
+	stdout, code, _ := exec(t, "status", "--root", root, "--json")
+	require.Equal(t, CodeOK, code)
+
+	var doc struct {
+		Schema  int    `json:"schema"`
+		Root    string `json:"root"`
+		Changes []struct {
+			Name     string            `json:"name"`
+			Ready    *bool             `json:"ready"`
+			Reason   string            `json:"readyReason"`
+			Sections []string          `json:"readySections"`
+			Details  []json.RawMessage `json:"sections"`
+		} `json:"changes"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
+
+	assert.Equal(t, 1, doc.Schema)
+	assert.Equal(t, root, doc.Root)
+	require.Len(t, doc.Changes, 2)
+
+	require.NotNil(t, doc.Changes[0].Ready)
+	assert.True(t, *doc.Changes[0].Ready)
+	assert.Empty(t, doc.Changes[0].Details, "разделы отдаются только для одного change'а")
+
+	assert.Nil(t, doc.Changes[1].Ready, "невыводимая готовность едет как null")
+	assert.NotEmpty(t, doc.Changes[1].Reason)
+	assert.Equal(t, []string{"Notes"}, doc.Changes[1].Sections)
+}
+
+func TestStatusJSONForSingleChangeCarriesSections(t *testing.T) {
+	root := fixture(t, map[string]string{"alpha": readyTasks})
+
+	stdout, code, _ := exec(t, "status", "alpha", "--root", root, "--json")
+	require.Equal(t, CodeOK, code)
+
+	var doc struct {
+		Changes []struct {
+			Sections []struct {
+				Heading string `json:"heading"`
+				Kind    string `json:"kind"`
+				Number  int    `json:"number"`
+			} `json:"sections"`
+		} `json:"changes"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
+	require.Len(t, doc.Changes, 1)
+	require.Len(t, doc.Changes[0].Sections, 3)
+	assert.Equal(t, "1. Impl", doc.Changes[0].Sections[0].Heading)
+	assert.Equal(t, "impl", doc.Changes[0].Sections[0].Kind)
+	assert.Equal(t, 1, doc.Changes[0].Sections[0].Number)
+}
+
+func TestVersion(t *testing.T) {
+	stdout, code, _ := exec(t, "version")
+	require.Equal(t, CodeOK, code)
+	assert.Contains(t, stdout, "sdd test")
+
+	stdout, code, _ = exec(t, "version", "--json")
+	require.Equal(t, CodeOK, code)
+
+	var doc struct {
+		Version      string `json:"version"`
+		StatusSchema int    `json:"statusSchema"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
+	assert.Equal(t, "test", doc.Version)
+	assert.Equal(t, 1, doc.StatusSchema)
+}

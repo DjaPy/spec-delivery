@@ -1,0 +1,10 @@
+bin/
+/sdd
+.sdd/
+.idea/
+
+# Каталоги агентов создаёт `openspec init --tools`, чужие скиллы ставятся отдельно
+.claude/
+.agents/
+.pi/
+.omp/

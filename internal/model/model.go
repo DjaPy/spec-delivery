@@ -1,0 +1,184 @@
+package model
+
+import (
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type Kind string
+
+const (
+	KindImpl         Kind = "impl"
+	KindReview       Kind = "review"
+	KindFixes        Kind = "fixes"
+	KindAcceptance   Kind = "acceptance"
+	KindQuestions    Kind = "questions"
+	KindManual       Kind = "manual"
+	KindUnclassified Kind = "unclassified"
+)
+
+var (
+	AgentKinds = []Kind{KindImpl, KindReview, KindFixes}
+	HumanKinds = []Kind{KindAcceptance, KindQuestions, KindManual}
+)
+
+// Ключи в нижнем регистре: заголовок сравнивается без учёта регистра и целиком,
+// без префиксов, суффиксов и синонимов.
+var LiteralHeadings = map[string]Kind{
+	"review":           KindReview,
+	"acceptance fixes": KindFixes,
+	"acceptance":       KindAcceptance,
+	"open questions":   KindQuestions,
+	"manual":           KindManual,
+}
+
+var ImplHeading = regexp.MustCompile(`^(\d+)\.[ \t]+(\S.*)$`)
+
+const PreambleHeading = "(preamble)"
+
+const (
+	ModeAutonomous  = "autonomous"
+	ModeInteractive = "interactive"
+
+	ReasonModeMissing      = "mode-missing"
+	ReasonModeUnrecognized = "mode-unrecognized"
+
+	ReasonNoTasks          = "no-tasks"
+	ReasonUnclosedFence    = "unclosed-fence"
+	ReasonUnclassifiedOpen = "unclassified-open"
+	ReasonNoImpl           = "no-impl"
+	ReasonReviewMissing    = "review-missing"
+	ReasonOpenWork         = "open-work"
+)
+
+type Readiness string
+
+const (
+	ReadyUnknown Readiness = "unknown"
+	ReadyNo      Readiness = "no"
+	ReadyYes     Readiness = "yes"
+)
+
+// В JSON готовность едет как true/false/null: клиенты читают её как трёхзначную,
+// а не как строку.
+func (r Readiness) MarshalJSON() ([]byte, error) {
+	switch r {
+	case ReadyYes:
+		return []byte("true"), nil
+	case ReadyNo:
+		return []byte("false"), nil
+	default:
+		return []byte("null"), nil
+	}
+}
+
+type Section struct {
+	Heading string `json:"heading"`
+	Kind    Kind   `json:"kind"`
+	Number  int    `json:"number,omitempty"`
+	Total   int    `json:"total"`
+	Done    int    `json:"done"`
+	Open    int    `json:"open"`
+	Line    int    `json:"line"`
+}
+
+type Counts struct {
+	Total int `json:"total"`
+	Done  int `json:"done"`
+	Open  int `json:"open"`
+}
+
+type Mode struct {
+	Value  string `json:"-"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func (m Mode) MarshalJSON() ([]byte, error) {
+	value := "null"
+	if m.Value != "" {
+		value = strconv.Quote(m.Value)
+	}
+	if m.Reason == "" {
+		return []byte(`{"value":` + value + `}`), nil
+	}
+	return []byte(`{"value":` + value + `,"reason":` + strconv.Quote(m.Reason) + `}`), nil
+}
+
+type Verdict struct {
+	Ready    Readiness `json:"ready"`
+	Reason   string    `json:"readyReason,omitempty"`
+	Sections []string  `json:"readySections,omitempty"`
+}
+
+type Change struct {
+	Name     string    `json:"name"`
+	Sections []Section `json:"sections,omitempty"`
+	Mode     Mode      `json:"mode"`
+	Verdict  Verdict   `json:"verdict"`
+}
+
+func ClassifyHeading(heading string) (kind Kind, number int) {
+	if m := ImplHeading.FindStringSubmatch(heading); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			return KindImpl, n
+		}
+	}
+	if k, ok := LiteralHeadings[strings.ToLower(heading)]; ok {
+		return k, 0
+	}
+	return KindUnclassified, 0
+}
+
+func CountsFor(sections []Section, kinds ...Kind) Counts {
+	var c Counts
+	for _, s := range sections {
+		if !slices.Contains(kinds, s.Kind) {
+			continue
+		}
+		c.Total += s.Total
+		c.Done += s.Done
+		c.Open += s.Open
+	}
+	return c
+}
+
+// Порядок правил значим: незнакомый раздел проверяется раньше отсутствия impl,
+// иначе change с чужим словарём получил бы no-impl вместо unclassified-open.
+func Ready(sections []Section) Verdict {
+	total := 0
+	for _, s := range sections {
+		total += s.Total
+	}
+	if total == 0 {
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonNoTasks}
+	}
+	if names := openSections(sections, KindUnclassified); len(names) > 0 {
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonUnclassifiedOpen, Sections: names}
+	}
+	if !hasKind(sections, KindImpl) {
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonNoImpl}
+	}
+	if !hasKind(sections, KindReview) {
+		return Verdict{Ready: ReadyNo, Reason: ReasonReviewMissing}
+	}
+	if names := openSections(sections, AgentKinds...); len(names) > 0 {
+		return Verdict{Ready: ReadyNo, Reason: ReasonOpenWork, Sections: names}
+	}
+	return Verdict{Ready: ReadyYes}
+}
+
+func hasKind(sections []Section, kind Kind) bool {
+	return slices.ContainsFunc(sections, func(s Section) bool { return s.Kind == kind })
+}
+
+func openSections(sections []Section, kinds ...Kind) []string {
+	var names []string
+	for _, s := range sections {
+		if s.Open > 0 && slices.Contains(kinds, s.Kind) {
+			names = append(names, s.Heading)
+		}
+	}
+	return names
+}
