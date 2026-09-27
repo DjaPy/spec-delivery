@@ -1,9 +1,6 @@
 package tasksmd
 
 import (
-	"fmt"
-	"io"
-	"os"
 	"regexp"
 	"strings"
 
@@ -11,25 +8,49 @@ import (
 	"github.com/djapy/workflow-sdd/internal/model"
 )
 
-var checkboxRe = regexp.MustCompile(`^[ \t]*[-*+][ \t]+\[([^\]]*)\](?:[ \t].*)?$`)
+var (
+	checkboxRe      = regexp.MustCompile(`^[ \t]*([-*+])[ \t]+\[([^\]]*)\](?:[ \t]+(.*))?[ \t]*$`)
+	looseCheckboxRe = regexp.MustCompile(`^[-*+][ \t]*\[[^\]]*\](?:[^(\[]|$)`)
+)
 
-func ParseFile(path string) ([]model.Section, error) {
-	f, err := os.Open(path) //nolint:gosec // путь собран из корня и имени change'а, сверенного со списком каталогов
-	if err != nil {
-		return nil, fmt.Errorf("открыть %s: %w", path, err)
-	}
-	defer f.Close()
-	return Parse(f)
+type Checkbox struct {
+	Marker string
+	Box    string
+	Text   string
 }
 
-func Parse(r io.Reader) ([]model.Section, error) {
+func (c Checkbox) Done() bool {
+	box := strings.TrimSpace(c.Box)
+	return box == "x" || box == "X"
+}
+
+// Похоже на задачу, но ParseCheckbox мог её и не разобрать: маркер списка у
+// начала строки или ячейки таблицы, а дальше скобки. Ссылки `[текст](url)` и
+// `[текст][метка]` сюда не попадают, иначе находкой стал бы каждый пункт со ссылкой.
+func LooksLikeCheckbox(line string) bool {
+	return looseCheckboxRe.MatchString(strings.TrimLeft(line, " \t|>"))
+}
+
+func ParseCheckbox(line string) (Checkbox, bool) {
+	m := checkboxRe.FindStringSubmatch(line)
+	if m == nil {
+		return Checkbox{}, false
+	}
+	return Checkbox{Marker: m[1], Box: m[2], Text: strings.TrimSpace(m[3])}, true
+}
+
+func Parse(data []byte) ([]model.Section, mdscan.Unclosed) {
 	var (
 		sections []model.Section
 		current  = model.Section{Heading: model.PreambleHeading, Kind: model.KindUnclassified}
 		started  bool
 	)
 
-	err := mdscan.Walk(r, func(line mdscan.Line) bool {
+	unclosed := mdscan.Walk(data, func(line mdscan.Line) {
+		if line.Fenced || line.Comment {
+			return
+		}
+
 		if line.Heading != "" {
 			if started || current.Total > 0 {
 				sections = append(sections, current)
@@ -37,25 +58,21 @@ func Parse(r io.Reader) ([]model.Section, error) {
 			started = true
 			kind, number := model.ClassifyHeading(line.Heading)
 			current = model.Section{Heading: line.Heading, Kind: kind, Number: number, Line: line.Num}
-			return true
+			return
 		}
 
-		if m := checkboxRe.FindStringSubmatch(line.Text); m != nil {
+		if box, ok := ParseCheckbox(line.Text); ok {
 			current.Total++
-			if box := strings.TrimSpace(m[1]); box == "x" || box == "X" {
+			if box.Done() {
 				current.Done++
 			} else {
 				current.Open++
 			}
 		}
-		return true
 	})
-	if err != nil {
-		return nil, fmt.Errorf("разбор tasks.md: %w", err)
-	}
 
 	if started || current.Total > 0 {
 		sections = append(sections, current)
 	}
-	return sections, nil
+	return sections, unclosed
 }

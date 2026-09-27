@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,10 +21,10 @@ var ErrNoRoot = errors.New("каталог openspec/ не найден")
 
 // Корень как он задан: поиск вверх не идёт, иначе флаг --root молча уводил бы
 // работу в чужой проект, стоящий выше по дереву.
-func Root(path string) (string, error) {
-	dir, err := filepath.Abs(path)
+func Root(fPath string) (string, error) {
+	dir, err := filepath.Abs(fPath)
 	if err != nil {
-		return "", fmt.Errorf("путь %s: %w", path, err)
+		return "", fmt.Errorf("путь %s: %w", fPath, err)
 	}
 	ok, err := hasOpenSpec(dir)
 	if err != nil {
@@ -65,20 +66,21 @@ func hasOpenSpec(dir string) (bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
 	case err != nil:
-		return false, fmt.Errorf("проверить %s: %w", dir, err)
+		return false, readError(filepath.Join(dir, OpenSpecDir), err)
 	default:
 		return info.IsDir(), nil
 	}
 }
 
 func ChangeNames(root string) ([]string, error) {
-	dir := filepath.Join(root, OpenSpecDir, ChangesDir)
+	changes := path.Join(OpenSpecDir, ChangesDir)
+	dir := filepath.Join(root, filepath.FromSlash(changes))
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("читать %s: %w", dir, err)
+		return nil, readError(changes, err)
 	}
 
 	names := make([]string, 0, len(entries))
@@ -94,7 +96,7 @@ func ChangeNames(root string) ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("проверить %s: %w", name, err)
+			return nil, readError(path.Join(changes, name), err)
 		}
 		if info.IsDir() {
 			names = append(names, name)
@@ -102,8 +104,4 @@ func ChangeNames(root string) ([]string, error) {
 	}
 	slices.Sort(names)
 	return names, nil
-}
-
-func ChangeDir(root, name string) string {
-	return filepath.Join(root, OpenSpecDir, ChangesDir, name)
 }

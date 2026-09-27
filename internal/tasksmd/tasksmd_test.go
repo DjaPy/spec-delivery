@@ -1,7 +1,6 @@
 package tasksmd
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,6 +56,13 @@ func TestParse(t *testing.T) {
 			},
 		},
 		{
+			name: "комментарий в хвосте заголовка и задачи не мешает разбору",
+			doc:  "## Review <!-- три фокуса -->\n\n- [x] R1 ревью <!-- после F1 -->\n",
+			want: []model.Section{
+				{Heading: "Review", Kind: model.KindReview, Line: 1, Total: 1, Done: 1},
+			},
+		},
+		{
 			name: "чекбоксы до первого заголовка образуют преамбулу",
 			doc:  "- [ ] задача без раздела\n\n## 1. Impl\n\n- [x] задача\n",
 			want: []model.Section{
@@ -80,8 +86,8 @@ func TestParse(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			sections, err := Parse(strings.NewReader(c.doc))
-			require.NoError(t, err)
+			sections, unclosed := Parse([]byte(c.doc))
+			require.Zero(t, unclosed)
 			assert.Equal(t, c.want, sections)
 		})
 	}
@@ -89,7 +95,87 @@ func TestParse(t *testing.T) {
 
 func TestParseUnclosedFence(t *testing.T) {
 	doc := "## 1. Impl\n- [x] a\n\n```\nпример\n\n## Acceptance fixes\n- [ ] важная правка\n"
+	fenceLine := 4
 
-	_, err := Parse(strings.NewReader(doc))
-	require.ErrorIs(t, err, mdscan.ErrUnclosedFence)
+	_, unclosed := Parse([]byte(doc))
+	assert.Equal(t, mdscan.Unclosed{Fence: fenceLine}, unclosed)
+}
+
+func TestParseCheckbox(t *testing.T) {
+	cases := []struct {
+		name   string
+		line   string
+		want   Checkbox
+		parsed bool
+		done   bool
+		looks  bool
+	}{
+		{
+			name:   "обычная открытая задача",
+			line:   "- [ ] 1.1 сделать",
+			want:   Checkbox{Marker: "-", Box: " ", Text: "1.1 сделать"},
+			parsed: true,
+			looks:  true,
+		},
+		{
+			name:   "закрытая задача в верхнем регистре",
+			line:   "  - [X] готово",
+			want:   Checkbox{Marker: "-", Box: "X", Text: "готово"},
+			parsed: true,
+			done:   true,
+			looks:  true,
+		},
+		{
+			name:   "чужой маркер списка",
+			line:   "* [ ] сделать",
+			want:   Checkbox{Marker: "*", Box: " ", Text: "сделать"},
+			parsed: true,
+			looks:  true,
+		},
+		{
+			name:   "своя отметка",
+			line:   "- [~] в работе",
+			want:   Checkbox{Marker: "-", Box: "~", Text: "в работе"},
+			parsed: true,
+			looks:  true,
+		},
+		{
+			name:   "задача без текста",
+			line:   "- [ ]",
+			want:   Checkbox{Marker: "-", Box: " "},
+			parsed: true,
+			looks:  true,
+		},
+		{
+			name:  "нет пробела после скобок",
+			line:  "- [ ]сделать",
+			looks: true,
+		},
+		{
+			name:  "чекбокс в ячейке таблицы",
+			line:  "| - [ ] сделать | завтра |",
+			looks: true,
+		},
+		{
+			name: "ссылка после маркера списка",
+			line: "- [спека](spec.md) — читать",
+		},
+		{
+			name: "чекбокс внутри предложения",
+			line: "Формат реестра: `- [ ] change deps: none`.",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			box, ok := ParseCheckbox(c.line)
+
+			assert.Equal(t, c.parsed, ok)
+			if c.parsed {
+				assert.Equal(t, c.want, box)
+				assert.Equal(t, c.done, box.Done())
+			}
+			assert.Equal(t, c.looks, LooksLikeCheckbox(c.line), "LooksLikeCheckbox")
+		})
+	}
 }

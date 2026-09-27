@@ -1,16 +1,11 @@
 package cli
 
 import (
-	"os"
-	"slices"
-	"strings"
-
 	"github.com/spf13/cobra"
 
 	"github.com/djapy/workflow-sdd/internal/change"
 	"github.com/djapy/workflow-sdd/internal/cliout"
 	"github.com/djapy/workflow-sdd/internal/model"
-	"github.com/djapy/workflow-sdd/internal/project"
 )
 
 func newStatusCmd() *cobra.Command {
@@ -32,48 +27,18 @@ func newStatusCmd() *cobra.Command {
 	return cmd
 }
 
-func resolveRoot(root string) (string, error) {
-	if root != "" {
-		resolved, err := project.Root(root)
-		if err != nil {
-			return "", ExitError{Code: CodeNoRoot, Err: err}
-		}
-		return resolved, nil
-	}
-
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", exitf(CodeIOError, "рабочий каталог: %w", err)
-	}
-	resolved, err := project.FindRoot(wd)
-	if err != nil {
-		return "", ExitError{Code: CodeNoRoot, Err: err}
-	}
-	return resolved, nil
-}
-
 func runStatus(cmd *cobra.Command, args []string, root string, asJSON bool) error {
-	resolved, err := resolveRoot(root)
+	ws, err := openWorkspace(root, args)
 	if err != nil {
 		return err
 	}
-
-	names, err := project.ChangeNames(resolved)
-	if err != nil {
-		return ExitError{Code: CodeReadError, Err: err}
-	}
-
+	defer ws.dir.Close()
 	details := len(args) == 1
-	if details {
-		if !slices.Contains(names, args[0]) {
-			return exitf(CodeNotFound, "change %q не найден. Есть: %s", args[0], strings.Join(names, ", "))
-		}
-		names = []string{args[0]}
-	}
 
-	changes := make([]model.Change, 0, len(names))
-	for _, name := range names {
-		c, loadErr := change.Load(project.ChangeDir(resolved, name))
+	fsys := ws.dir.FS()
+	changes := make([]model.Change, 0, len(ws.names))
+	for _, name := range ws.names {
+		c, loadErr := change.Load(fsys, name)
 		if loadErr != nil {
 			return ExitError{Code: CodeReadError, Err: loadErr}
 		}
@@ -82,7 +47,7 @@ func runStatus(cmd *cobra.Command, args []string, root string, asJSON bool) erro
 
 	out := cmd.OutOrStdout()
 	if asJSON {
-		err = cliout.StatusJSON(out, resolved, changes, details)
+		err = cliout.StatusJSON(out, ws.root, changes, details)
 	} else {
 		err = cliout.Status(out, changes, details)
 	}

@@ -7,12 +7,15 @@ linters:
     - copyloopvar
     - dupl
     - gochecknoinits
+    - gocognit
     - gocritic
+    - gocyclo
     - gosec
     - govet
     - ineffassign
     - misspell
     - nakedret
+    - nestif
     - prealloc
     - staticcheck
     - unconvert
@@ -21,6 +24,12 @@ linters:
     - testifylint
     - wrapcheck
   settings:
+    gocognit:
+      min-complexity: 20
+    gocyclo:
+      min-complexity: 15
+    nestif:
+      min-complexity: 4
     goconst:
       min-len: 2
       min-occurrences: 2
@@ -51,7 +60,10 @@ linters:
         path: internal/
       - linters:
           - dupl
+          - gocognit
+          - gocyclo
           - gosec
+          - nestif
         path: _test\.go
     paths:
       - vendor
@@ -61,6 +73,14 @@ linters:
 formatters:
   enable:
     - gofmt
+    - goimports
+    - golines
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/djapy/workflow-sdd
+    golines:
+      max-len: 120
   exclusions:
     generated: lax
     paths:

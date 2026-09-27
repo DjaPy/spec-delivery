@@ -47,6 +47,7 @@ const (
 
 	ReasonNoTasks          = "no-tasks"
 	ReasonUnclosedFence    = "unclosed-fence"
+	ReasonUnclosedComment  = "unclosed-comment"
 	ReasonUnclassifiedOpen = "unclassified-open"
 	ReasonNoImpl           = "no-impl"
 	ReasonReviewMissing    = "review-missing"

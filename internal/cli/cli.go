@@ -12,6 +12,7 @@ const (
 	CodeOK        = 0
 	CodeUsage     = 1
 	CodeNoRoot    = 10
+	CodeLint      = 11
 	CodeNotFound  = 12
 	CodeReadError = 13
 	CodeIOError   = 14
@@ -39,7 +40,7 @@ func NewRoot(version string) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newStatusCmd(), newVersionCmd(version))
+	root.AddCommand(newStatusCmd(), newLintCmd(), newVersionCmd(version))
 	return root
 }
 
@@ -58,7 +59,8 @@ func newVersionCmd(version string) *cobra.Command {
 				}
 				return nil
 			}
-			if _, err := fmt.Fprintf(out, "sdd %s (schema %d)\n", version, cliout.Schema); err != nil {
+			if _, err := fmt.Fprintf(out, "sdd %s (схемы: status %d, lint %d)\n",
+				version, cliout.Schema, cliout.LintSchema); err != nil {
 				return ExitError{Code: CodeIOError, Err: err}
 			}
 			return nil

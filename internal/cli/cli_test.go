@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/djapy/workflow-sdd/internal/cliout"
 )
 
 const (
@@ -106,17 +110,54 @@ func TestRootFlagDoesNotSearchUpwards(t *testing.T) {
 	assert.Contains(t, err.Error(), sub)
 }
 
-func TestUnreadableTasksFile(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("под root права доступа не ограничивают чтение")
-	}
-	root := fixture(t, map[string]string{"alpha": readyTasks})
-	tasks := filepath.Join(root, "openspec", "changes", "alpha", "tasks.md")
-	require.NoError(t, os.Chmod(tasks, 0o000))
-	t.Cleanup(func() { _ = os.Chmod(tasks, 0o600) })
+func TestStatusReadErrorsInProjectLanguage(t *testing.T) {
+	secret := "## 1. Impl\n\n- [x] секрет снаружи\n\n## Review\n\n- [x] ревью\n"
 
-	_, code, _ := exec(t, "status", "--root", root)
-	assert.Equal(t, CodeReadError, code)
+	cases := []struct {
+		name    string
+		useMode bool
+		prepare func(t *testing.T, root string) string
+		reason  string
+	}{
+		{
+			name:    "нет прав на tasks.md",
+			useMode: true,
+			prepare: func(t *testing.T, root string) string {
+				tasks := filepath.Join(root, "openspec", "changes", "alpha", "tasks.md")
+				require.NoError(t, os.Chmod(tasks, 0o000))
+				t.Cleanup(func() { _ = os.Chmod(tasks, 0o600) })
+				return "openspec/changes/alpha/tasks.md"
+			},
+			reason: "нет прав на чтение",
+		},
+		{
+			name: "change — симлинк за корень",
+			prepare: func(t *testing.T, root string) string {
+				outside := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(outside, "tasks.md"), []byte(secret), 0o600))
+				require.NoError(t, os.Symlink(outside, filepath.Join(root, "openspec", "changes", "outside")))
+				return "openspec/changes/outside/tasks.md"
+			},
+			reason: "путь уходит за пределы корня проекта",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.useMode && os.Geteuid() == 0 {
+				t.Skip("под root права доступа не ограничивают чтение")
+			}
+			root := fixture(t, map[string]string{"alpha": readyTasks})
+			file := c.prepare(t, root)
+
+			out, code, err := exec(t, "status", "--root", root)
+
+			assert.Equal(t, CodeReadError, code)
+			require.ErrorContains(t, err, file+": "+c.reason)
+			assert.NotContains(t, err.Error(), "openat")
+			assert.NotContains(t, out, "секрет снаружи")
+		})
+	}
 }
 
 type failingWriter struct{}
@@ -136,14 +177,34 @@ func TestOutputFailureIsNotAReadError(t *testing.T) {
 	assert.Equal(t, CodeIOError, codeOf(cmd.Execute()), "сбой вывода — не нечитаемый артефакт")
 }
 
-func TestUnclosedFenceMakesVerdictUnknown(t *testing.T) {
-	broken := "## 1. Impl\n\n- [x] сделано\n\n```\nпример\n\n## Acceptance fixes\n\n- [ ] правка\n"
-	root := fixture(t, map[string]string{"alpha": broken})
+func TestUnclosedBlockMakesVerdictUnknown(t *testing.T) {
+	cases := []struct {
+		name   string
+		tasks  string
+		reason string
+	}{
+		{
+			name:   "блок кода",
+			tasks:  "## 1. Impl\n\n- [x] сделано\n\n```\nпример\n\n## Acceptance fixes\n\n- [ ] правка\n",
+			reason: "невыводимо: unclosed-fence",
+		},
+		{
+			name:   "комментарий",
+			tasks:  "## 1. Impl\n\n- [x] сделано\n\n<!-- черновик\n\n## Acceptance fixes\n\n- [ ] правка\n",
+			reason: "невыводимо: unclosed-comment",
+		},
+	}
 
-	stdout, code, _ := exec(t, "status", "--root", root)
-	require.Equal(t, CodeOK, code)
-	assert.Contains(t, stdout, "невыводимо: unclosed-fence")
-	assert.NotContains(t, stdout, "готов\n", "скрытая открытая задача не делает change готовым")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := fixture(t, map[string]string{"alpha": c.tasks})
+
+			stdout, code, _ := exec(t, "status", "--root", root)
+			require.Equal(t, CodeOK, code)
+			assert.Contains(t, stdout, c.reason)
+			assert.NotContains(t, stdout, "готов\n", "скрытая открытая задача не делает change готовым")
+		})
+	}
 }
 
 func TestNotReadyChangeIsNotAnError(t *testing.T) {
@@ -184,7 +245,7 @@ func TestStatusJSON(t *testing.T) {
 		Root    string `json:"root"`
 		Changes []struct {
 			Name     string            `json:"name"`
-			Ready    *bool             `json:"ready"`
+			Ready    json.RawMessage   `json:"ready"`
 			Reason   string            `json:"readyReason"`
 			Sections []string          `json:"readySections"`
 			Details  []json.RawMessage `json:"sections"`
@@ -196,11 +257,10 @@ func TestStatusJSON(t *testing.T) {
 	assert.Equal(t, root, doc.Root)
 	require.Len(t, doc.Changes, 2)
 
-	require.NotNil(t, doc.Changes[0].Ready)
-	assert.True(t, *doc.Changes[0].Ready)
+	assert.JSONEq(t, "true", string(doc.Changes[0].Ready))
 	assert.Empty(t, doc.Changes[0].Details, "разделы отдаются только для одного change'а")
 
-	assert.Nil(t, doc.Changes[1].Ready, "невыводимая готовность едет как null")
+	assert.JSONEq(t, "null", string(doc.Changes[1].Ready), "невыводимая готовность едет как null")
 	assert.NotEmpty(t, doc.Changes[1].Reason)
 	assert.Equal(t, []string{"Notes"}, doc.Changes[1].Sections)
 }
@@ -229,9 +289,12 @@ func TestStatusJSONForSingleChangeCarriesSections(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
+	statusSchema := 1
+	human := fmt.Sprintf("sdd test (схемы: status %d, lint %d)", cliout.Schema, cliout.LintSchema)
+
 	stdout, code, _ := exec(t, "version")
 	require.Equal(t, CodeOK, code)
-	assert.Contains(t, stdout, "sdd test")
+	assert.Equal(t, human, strings.TrimSpace(stdout))
 
 	stdout, code, _ = exec(t, "version", "--json")
 	require.Equal(t, CodeOK, code)
@@ -239,8 +302,11 @@ func TestVersion(t *testing.T) {
 	var doc struct {
 		Version      string `json:"version"`
 		StatusSchema int    `json:"statusSchema"`
+		LintSchema   int    `json:"lintSchema"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
 	assert.Equal(t, "test", doc.Version)
-	assert.Equal(t, 1, doc.StatusSchema)
+	assert.Equal(t, statusSchema, doc.StatusSchema, "номер схемы status закреплён спекой")
+	assert.Equal(t, cliout.Schema, doc.StatusSchema)
+	assert.Equal(t, cliout.LintSchema, doc.LintSchema)
 }

@@ -6,14 +6,20 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/djapy/workflow-sdd/internal/lint"
 	"github.com/djapy/workflow-sdd/internal/model"
 )
 
-const Schema = 1
+const (
+	Schema     = 1
+	LintSchema = 1
+)
 
 var (
 	nameStyle     = lipgloss.NewStyle().Bold(true)
@@ -21,6 +27,7 @@ var (
 	readyStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	notReadyStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	unknownStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
+	errorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 
 	kindCol = lipgloss.NewStyle().Width(13).Faint(true)
 )
@@ -45,6 +52,78 @@ type statusDoc struct {
 type versionDoc struct {
 	Version      string `json:"version"`
 	StatusSchema int    `json:"statusSchema"`
+	LintSchema   int    `json:"lintSchema"`
+}
+
+type findingView struct {
+	Change  string `json:"change"`
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Level   string `json:"level"`
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+}
+
+type lintDoc struct {
+	Schema   int           `json:"schema"`
+	Root     string        `json:"root"`
+	Findings []findingView `json:"findings"`
+}
+
+func LintJSON(w io.Writer, root string, findings []lint.Finding) error {
+	doc := lintDoc{Schema: LintSchema, Root: root, Findings: make([]findingView, 0, len(findings))}
+	for _, f := range findings {
+		doc.Findings = append(doc.Findings, findingView{
+			Change:  f.Change,
+			File:    f.File,
+			Line:    f.Line,
+			Level:   string(f.Level),
+			Rule:    f.Rule,
+			Message: f.Message,
+		})
+	}
+	return writeJSON(w, doc)
+}
+
+func Lint(out io.Writer, findings []lint.Finding) error {
+	w := colorprofile.NewWriter(out, colorEnv())
+
+	if len(findings) == 0 {
+		return write(w, "находок нет")
+	}
+	for _, f := range findings {
+		if err := write(w, finding(f)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Строка находки читается и человеком, и разборщиком вывода: место, уровень,
+// идентификатор правила, объяснение. Строка 0 — про файл целиком.
+func finding(f lint.Finding) string {
+	place := f.File
+	if f.Line > 0 {
+		place = fmt.Sprintf("%s:%d", f.File, f.Line)
+	}
+
+	style := notReadyStyle
+	if f.Level == lint.LevelError {
+		style = errorStyle
+	}
+	line := printable(place) + ": " + style.Render(string(f.Level)+" "+f.Rule) + " — " + printable(f.Message)
+	return line
+}
+
+// Имена и заголовки пришли из файлов проекта: управляющий символ в них сменил бы
+// в терминале заголовок окна или цвет, поэтому в вывод он идёт заменённым.
+func printable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return utf8.RuneError
+		}
+		return r
+	}, text)
 }
 
 func StatusJSON(w io.Writer, root string, changes []model.Change, details bool) error {
@@ -56,7 +135,7 @@ func StatusJSON(w io.Writer, root string, changes []model.Change, details bool) 
 }
 
 func VersionJSON(w io.Writer, version string) error {
-	return writeJSON(w, versionDoc{Version: version, StatusSchema: Schema})
+	return writeJSON(w, versionDoc{Version: version, StatusSchema: Schema, LintSchema: LintSchema})
 }
 
 func writeJSON(w io.Writer, doc any) error {
@@ -120,7 +199,7 @@ func Status(out io.Writer, changes []model.Change, details bool) error {
 // работу, которая ждёт агента, с работой, которая ждёт человека.
 func statusOne(w io.Writer, c model.Change, details bool) error {
 	lines := []string{
-		nameStyle.Render(c.Name) + "  " + readiness(c.Verdict),
+		nameStyle.Render(printable(c.Name)) + "  " + readiness(c.Verdict),
 		labelStyle.Render("  режим:          ") + mode(c.Mode),
 		labelStyle.Render("  работа агента:  ") + counts(model.CountsFor(c.Sections, model.AgentKinds...)),
 		labelStyle.Render("  работа человека:") + " " + counts(model.CountsFor(c.Sections, model.HumanKinds...)),
@@ -128,7 +207,7 @@ func statusOne(w io.Writer, c model.Change, details bool) error {
 	if details {
 		for _, s := range c.Sections {
 			lines = append(lines, "    "+
-				heading(s.Heading)+
+				heading(printable(s.Heading))+
 				kindCol.Render(string(s.Kind))+
 				counts(model.Counts{Total: s.Total, Done: s.Done, Open: s.Open}))
 		}
@@ -175,7 +254,7 @@ func readiness(v model.Verdict) string {
 		text += ": " + v.Reason
 	}
 	if len(v.Sections) > 0 {
-		text += " — " + strings.Join(v.Sections, ", ")
+		text += " — " + printable(strings.Join(v.Sections, ", "))
 	}
 	return style.Render(text)
 }

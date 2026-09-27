@@ -8,3 +8,5 @@ bin/
 .agents/
 .pi/
 .omp/
+
+coverage.out

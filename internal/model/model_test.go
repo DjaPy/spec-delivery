@@ -78,9 +78,13 @@ func TestReady(t *testing.T) {
 		blamed   []string
 	}{
 		{
-			name:     "вся работа агента закрыта",
-			sections: []Section{impl(0), review(0), {Heading: "Open questions", Kind: KindQuestions, Total: 2, Open: 2}},
-			ready:    ReadyYes,
+			name: "вся работа агента закрыта",
+			sections: []Section{
+				impl(0),
+				review(0),
+				{Heading: "Open questions", Kind: KindQuestions, Total: 2, Open: 2},
+			},
+			ready: ReadyYes,
 		},
 		{
 			name: "открытые разделы человека не мешают",
@@ -127,11 +131,15 @@ func TestReady(t *testing.T) {
 			reason:   ReasonReviewMissing,
 		},
 		{
-			name:     "открытые правки с приёмки",
-			sections: []Section{impl(0), review(0), {Heading: "Acceptance fixes", Kind: KindFixes, Total: 2, Done: 1, Open: 1}},
-			ready:    ReadyNo,
-			reason:   ReasonOpenWork,
-			blamed:   []string{"Acceptance fixes"},
+			name: "открытые правки с приёмки",
+			sections: []Section{
+				impl(0),
+				review(0),
+				{Heading: "Acceptance fixes", Kind: KindFixes, Total: 2, Done: 1, Open: 1},
+			},
+			ready:  ReadyNo,
+			reason: ReasonOpenWork,
+			blamed: []string{"Acceptance fixes"},
 		},
 		{
 			name:     "открытая работа агента",

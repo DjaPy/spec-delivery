@@ -3,14 +3,12 @@ package change
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/djapy/workflow-sdd/internal/mdscan"
 	"github.com/djapy/workflow-sdd/internal/model"
+	"github.com/djapy/workflow-sdd/internal/project"
 	taskMD "github.com/djapy/workflow-sdd/internal/tasksmd"
 )
 
@@ -21,69 +19,72 @@ const (
 	modeHeading = "mode"
 )
 
-func Load(dir string) (model.Change, error) {
-	c := model.Change{Name: filepath.Base(dir)}
+func Load(fsys fs.FS, name string) (model.Change, error) {
+	c := model.Change{Name: name}
 
-	sections, err := taskMD.ParseFile(filepath.Join(dir, TasksFile))
-	switch {
-	case errors.Is(err, mdscan.ErrUnclosedFence):
-		c.Verdict = model.Verdict{Ready: model.ReadyUnknown, Reason: model.ReasonUnclosedFence}
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
+	tasksPath := project.ArtifactPath(name, TasksFile)
+	tasks, err := project.ReadFile(fsys, tasksPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, fmt.Errorf("состояние change %s: %w", c.Name, err)
+	}
+	sections, unclosed := taskMD.Parse(tasks)
+	switch {
+	case unclosed.Fence > 0:
+		c.Verdict = model.Verdict{Ready: model.ReadyUnknown, Reason: model.ReasonUnclosedFence}
+	case unclosed.Comment > 0:
+		c.Verdict = model.Verdict{Ready: model.ReadyUnknown, Reason: model.ReasonUnclosedComment}
 	default:
 		c.Sections = sections
 		c.Verdict = model.Ready(sections)
 	}
 
-	c.Mode, err = loadMode(filepath.Join(dir, ProposalFile))
-	if err != nil {
-		return c, err
+	proposalPath := project.ArtifactPath(name, ProposalFile)
+	proposal, err := project.ReadFile(fsys, proposalPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		c.Mode = model.Mode{Reason: model.ReasonModeMissing}
+	case err != nil:
+		return c, fmt.Errorf("состояние change %s: %w", c.Name, err)
+	default:
+		// Незакрытый блок в proposal режим не отменяет: находку о нём даёт lint.
+		at, _ := ParseMode(proposal)
+		c.Mode = at.Mode
 	}
 	return c, nil
 }
 
-func loadMode(path string) (model.Mode, error) {
-	f, err := os.Open(path) //nolint:gosec // путь собран из корня и имени change'а, сверенного со списком каталогов
-	if errors.Is(err, fs.ErrNotExist) {
-		return model.Mode{Reason: model.ReasonModeMissing}, nil
-	}
-	if err != nil {
-		return model.Mode{}, fmt.Errorf("открыть %s: %w", path, err)
-	}
-	defer f.Close()
-
-	mode, err := parseMode(f)
-	if err != nil {
-		return model.Mode{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return mode, nil
+type ModeAt struct {
+	Mode model.Mode
+	Line int
 }
 
-func parseMode(r io.Reader) (model.Mode, error) {
-	mode := model.Mode{Reason: model.ReasonModeMissing}
-	inMode := false
-
-	err := mdscan.Walk(r, func(line mdscan.Line) bool {
-		if line.Heading != "" {
-			if inMode {
-				return false
-			}
-			if strings.EqualFold(line.Heading, modeHeading) {
-				inMode = true
-				mode = model.Mode{Reason: model.ReasonModeUnrecognized}
-			}
-			return true
-		}
-		if !inMode || strings.TrimSpace(line.Text) == "" {
-			return true
-		}
-		mode = classifyMode(line.Text)
-		return false
+func ParseMode(data []byte) (ModeAt, mdscan.Unclosed) {
+	s := modeScan{at: ModeAt{Mode: model.Mode{Reason: model.ReasonModeMissing}}}
+	unclosed := mdscan.Walk(data, func(line mdscan.Line) {
+		s = s.step(line)
 	})
-	if err != nil {
-		return model.Mode{}, fmt.Errorf("раздел %s: %w", modeHeading, err)
+	return s.at, unclosed
+}
+
+type modeScan struct {
+	at     ModeAt
+	inMode bool
+	found  bool
+}
+
+func (s modeScan) step(line mdscan.Line) modeScan {
+	switch {
+	case s.found, line.Fenced, line.Comment:
+	case line.Heading != "":
+		s.found = s.inMode
+		if !s.found && strings.EqualFold(line.Heading, modeHeading) {
+			s.inMode = true
+			s.at = ModeAt{Mode: model.Mode{Reason: model.ReasonModeUnrecognized}, Line: line.Num}
+		}
+	case s.inMode && strings.TrimSpace(line.Text) != "":
+		s.at, s.found = ModeAt{Mode: classifyMode(line.Text), Line: line.Num}, true
 	}
-	return mode, nil
+	return s
 }
 
 func classifyMode(line string) model.Mode {

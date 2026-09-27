@@ -19,6 +19,9 @@ jobs:
       - name: build and test
         run: make build test
 
+      - name: форма артефактов change'ей
+        run: make lint-specs
+
       - name: форматирование не меняет файлы
         run: |
           make fmt

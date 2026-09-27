@@ -1,6 +1,7 @@
 package project
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,6 +59,21 @@ func TestChangeNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"alpha", "beta", "linked"}, names,
 		"архив, скрытые каталоги и файлы не считаются change'ами, симлинк считается")
+}
+
+func TestChangeNamesReadErrorInProjectLanguage(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("под root права доступа не ограничивают чтение")
+	}
+	root := tree(t, "openspec/changes/alpha")
+	changes := filepath.Join(root, "openspec", "changes")
+	require.NoError(t, os.Chmod(changes, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(changes, 0o755) })
+
+	_, err := ChangeNames(root)
+
+	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.Equal(t, "openspec/changes: нет прав на чтение", err.Error())
 }
 
 func TestChangeNamesWithoutChangesDir(t *testing.T) {
