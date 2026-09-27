@@ -57,7 +57,7 @@ update-dependencies: ## Сбросить кэш сборки и обновить
 	$(GO) mod verify
 	$(GO) mod tidy
 
-all-check: check-dependencies lint lint-specs test-coverage ## Полная проверка перед релизом
+all-check: check-dependencies lint lint-specs test-coverage vuln ## Полная проверка перед релизом
 
 clean: ## Удалить артефакты сборки
 	rm -rf bin $(COVERPROFILE)

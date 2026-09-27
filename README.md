@@ -19,11 +19,34 @@ go install github.com/djapy/workflow-sdd/cmd/sdd@latest
 
 ```
 make build      # bin/sdd
-make test
-make lint       # требуется golangci-lint, собранный тем же Go
 ```
 
 `make` берёт `go` из PATH; другую версию можно задать через `make GO=go1.27.0 build`.
+
+## Разработка
+
+Все проверки только читают дерево и ничего в нём не правят. Файлы меняет одна цель —
+`make fmt`.
+
+```
+make test                 # тесты
+make test-coverage        # тесты с -race и покрытием
+make lint                 # go vet и golangci-lint: линтеры и форматтеры, без правок
+make lint-specs           # sdd lint --strict на артефактах этого репозитория
+make check-dependencies   # go mod verify, go mod tidy -diff, сборка
+make vuln                 # govulncheck
+make all-check            # всё перед релизом
+make fmt                  # отформатировать код: gofmt, goimports, golines
+```
+
+`golangci-lint` должен быть собран тем же Go, что и проект:
+
+```
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+```
+
+CI запускает те же цели и тоже только проверяет: неотформатированный код или неприбранный
+`go.mod` — красная сборка, а не правка на лету.
 
 ## Команды
 
@@ -50,7 +73,8 @@ core-model  не готов: open-work — 6. Правки по ревью, Revi
 
 С `--json` выводится один документ с полем `schema` — это контракт для скриптов и
 будущих IDE-клиентов. Готовность едет как `true`, `false` или `null`, а рядом всегда
-есть `readyReason`, когда она не `true`.
+есть `readyReason`, когда она не `true`. Поддерживаемые номера схем называет
+`sdd version --json`: `statusSchema` для `status` и `lintSchema` для `lint`.
 
 ## Проверка формы
 
@@ -99,11 +123,12 @@ HTML-блоки он не учитывает.
 change'и проверяются. Если такая находка есть, код выхода 13 (`READ_ERROR`), даже когда
 рядом есть и другие ошибки формы, дающие 11.
 
-Проверка только читает артефакты и ничего в них не правит. В сборке она отдельной целью:
+С `--json` выводится один документ со своей схемой (`schema`, `root`, `findings`); у
+каждой находки поля `change`, `file`, `line`, `level`, `rule`, `message`. Нет находок —
+пустой массив. Код выхода от формата не зависит.
 
-```
-make lint-specs     # sdd lint --strict на всех активных change'ах
-```
+Проверка только читает артефакты и ничего в них не правит; автопочинки нет. В сборке она
+идёт отдельной целью `make lint-specs`.
 
 ## Разделы tasks.md
 

@@ -18,8 +18,7 @@ func main() {
 		os.Exit(cli.CodeOK)
 	}
 
-	var exit cli.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[cli.ExitError](err); ok {
 		os.Exit(exit.Code)
 	}
 	os.Exit(cli.CodeUsage)
