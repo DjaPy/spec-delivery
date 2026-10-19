@@ -290,7 +290,8 @@ func TestStatusJSONForSingleChangeCarriesSections(t *testing.T) {
 
 func TestVersion(t *testing.T) {
 	statusSchema := 1
-	human := fmt.Sprintf("sdd test (схемы: status %d, lint %d)", cliout.Schema, cliout.LintSchema)
+	human := fmt.Sprintf("sdd test (схемы: status %d, lint %d, gate %d)",
+		cliout.Schema, cliout.LintSchema, cliout.GateSchema)
 
 	stdout, code, _ := exec(t, "version")
 	require.Equal(t, CodeOK, code)
@@ -303,10 +304,12 @@ func TestVersion(t *testing.T) {
 		Version      string `json:"version"`
 		StatusSchema int    `json:"statusSchema"`
 		LintSchema   int    `json:"lintSchema"`
+		GateSchema   int    `json:"gateSchema"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
 	assert.Equal(t, "test", doc.Version)
 	assert.Equal(t, statusSchema, doc.StatusSchema, "номер схемы status закреплён спекой")
 	assert.Equal(t, cliout.Schema, doc.StatusSchema)
 	assert.Equal(t, cliout.LintSchema, doc.LintSchema)
+	assert.Equal(t, cliout.GateSchema, doc.GateSchema)
 }

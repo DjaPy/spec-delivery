@@ -19,6 +19,9 @@ import (
 const (
 	Schema     = 1
 	LintSchema = 1
+	GateSchema = 1
+
+	jsonErr = "записать json: %w"
 )
 
 var (
@@ -53,6 +56,7 @@ type versionDoc struct {
 	Version      string `json:"version"`
 	StatusSchema int    `json:"statusSchema"`
 	LintSchema   int    `json:"lintSchema"`
+	GateSchema   int    `json:"gateSchema"`
 }
 
 type findingView struct {
@@ -111,19 +115,28 @@ func finding(f lint.Finding) string {
 	if f.Level == lint.LevelError {
 		style = errorStyle
 	}
-	line := printable(place) + ": " + style.Render(string(f.Level)+" "+f.Rule) + " — " + printable(f.Message)
+	level := style.Render(string(f.Level) + wordSep + f.Rule)
+	line := Printable(place) + colonSep + level + dashSep + Printable(f.Message)
 	return line
 }
 
 // Имена и заголовки пришли из файлов проекта: управляющий символ в них сменил бы
-// в терминале заголовок окна или цвет, поэтому в вывод он идёт заменённым.
-func printable(text string) string {
+// в терминале заголовок окна или цвет, а невидимый символ форматирования (bidi)
+// показал бы имя файла не тем, что оно есть. В вывод они идут заменёнными.
+func Printable(text string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return utf8.RuneError
 		}
 		return r
 	}, text)
+}
+
+// Одна строка для терминала: переводы строк (из stderr git) — пробелом, прочее
+// невидимое — как в Printable.
+func OneLine(text string) string {
+	flat := strings.Join(strings.Fields(text), wordSep)
+	return Printable(flat)
 }
 
 func StatusJSON(w io.Writer, root string, changes []model.Change, details bool) error {
@@ -135,14 +148,15 @@ func StatusJSON(w io.Writer, root string, changes []model.Change, details bool) 
 }
 
 func VersionJSON(w io.Writer, version string) error {
-	return writeJSON(w, versionDoc{Version: version, StatusSchema: Schema, LintSchema: LintSchema})
+	doc := versionDoc{Version: version, StatusSchema: Schema, LintSchema: LintSchema, GateSchema: GateSchema}
+	return writeJSON(w, doc)
 }
 
 func writeJSON(w io.Writer, doc any) error {
 	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
+	enc.SetIndent("", indent)
 	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("записать json: %w", err)
+		return fmt.Errorf(jsonErr, err)
 	}
 	return nil
 }
@@ -199,15 +213,19 @@ func Status(out io.Writer, changes []model.Change, details bool) error {
 // работу, которая ждёт агента, с работой, которая ждёт человека.
 func statusOne(w io.Writer, c model.Change, details bool) error {
 	lines := []string{
-		nameStyle.Render(printable(c.Name)) + "  " + readiness(c.Verdict),
-		labelStyle.Render("  режим:          ") + mode(c.Mode),
-		labelStyle.Render("  работа агента:  ") + counts(model.CountsFor(c.Sections, model.AgentKinds...)),
-		labelStyle.Render("  работа человека:") + " " + counts(model.CountsFor(c.Sections, model.HumanKinds...)),
+		nameStyle.Render(Printable(c.Name)) + colSep + readiness(c.Verdict),
+		labelStyle.Render(indent+"режим:          ") + mode(c.Mode),
+		labelStyle.Render(indent+"работа агента:  ") + counts(model.CountsFor(c.Sections, model.AgentKinds...)),
+		labelStyle.Render(
+			indent+"работа человека:",
+		) + wordSep + counts(
+			model.CountsFor(c.Sections, model.HumanKinds...),
+		),
 	}
 	if details {
 		for _, s := range c.Sections {
-			lines = append(lines, "    "+
-				heading(printable(s.Heading))+
+			lines = append(lines, nested+
+				heading(Printable(s.Heading))+
 				kindCol.Render(string(s.Kind))+
 				counts(model.Counts{Total: s.Total, Done: s.Done, Open: s.Open}))
 		}
@@ -251,10 +269,11 @@ func readiness(v model.Verdict) string {
 	}
 
 	if v.Reason != "" {
-		text += ": " + v.Reason
+		text += colonSep + v.Reason
 	}
 	if len(v.Sections) > 0 {
-		text += " — " + printable(strings.Join(v.Sections, ", "))
+		sections := strings.Join(v.Sections, itemSep)
+		text += dashSep + Printable(sections)
 	}
 	return style.Render(text)
 }

@@ -9,13 +9,22 @@ import (
 )
 
 const (
-	CodeOK        = 0
-	CodeUsage     = 1
-	CodeNoRoot    = 10
-	CodeLint      = 11
-	CodeNotFound  = 12
-	CodeReadError = 13
-	CodeIOError   = 14
+	CodeOK          = 0
+	CodeUsage       = 1
+	CodeNoRoot      = 10
+	CodeLint        = 11
+	CodeNotFound    = 12
+	CodeReadError   = 13
+	CodeIOError     = 14
+	CodePreflight   = 15
+	CodeGatePending = 16
+)
+
+const (
+	flagRoot  = "root"
+	flagJSON  = "json"
+	usageRoot = "корень проекта (по умолчанию ищется от рабочего каталога)"
+	usageJSON = "машиночитаемый вывод"
 )
 
 // Команда возвращает ExitError, а main превращает её в код выхода: коды —
@@ -40,7 +49,7 @@ func NewRoot(version string) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newStatusCmd(), newLintCmd(), newVersionCmd(version))
+	root.AddCommand(newStatusCmd(), newLintCmd(), newStepCmd(), newGateCmd(), newVersionCmd(version))
 	return root
 }
 
@@ -59,13 +68,13 @@ func newVersionCmd(version string) *cobra.Command {
 				}
 				return nil
 			}
-			if _, err := fmt.Fprintf(out, "sdd %s (схемы: status %d, lint %d)\n",
-				version, cliout.Schema, cliout.LintSchema); err != nil {
+			if _, err := fmt.Fprintf(out, "sdd %s (схемы: status %d, lint %d, gate %d)\n",
+				version, cliout.Schema, cliout.LintSchema, cliout.GateSchema); err != nil {
 				return ExitError{Code: CodeIOError, Err: err}
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "машиночитаемый вывод")
+	cmd.Flags().BoolVar(&asJSON, flagJSON, false, usageJSON)
 	return cmd
 }

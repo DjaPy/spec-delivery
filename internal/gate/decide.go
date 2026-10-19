@@ -1,0 +1,409 @@
+package gate
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/djapy/workflow-sdd/internal/vcs"
+)
+
+const (
+	lineBreak = "\n"
+	space     = ' '
+)
+
+var decisions = []State{StateAccepted, StateRolledBack, StateRefined}
+
+func validDecision(state State, kind Refine) bool {
+	if !slices.Contains(decisions, state) {
+		return false
+	}
+	if state != StateRefined {
+		return kind == ""
+	}
+	return slices.Contains(refineKinds, kind)
+}
+
+// Решение принимается только по тому, что показал гейт: если worktree успели
+// поменять после finish, ни отчёт, ни откат не трогают чужую правку.
+func (w Workspace) Decide(ctx context.Context, name, step string, state State, kind Refine) (View, error) {
+	if !validDecision(state, kind) {
+		return View{}, ErrBadDecision
+	}
+	unlock, err := w.beginStep(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	defer unlock()
+
+	g, err := w.read(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	attempt, ok := g.Current()
+	if !ok {
+		err = w.unknownStep(name, step, ErrNotPending)
+		return View{}, err
+	}
+	if attempt.State != StatePending {
+		return View{}, ErrNotPending
+	}
+	if attempt.stale {
+		return View{}, ErrStaleFinish
+	}
+
+	attempt.State = state
+	attempt.Decided = w.now()
+	if state == StateRefined {
+		attempt.Refine = kind
+	}
+	g.setCurrent(attempt)
+	view, err := w.view(ctx, g)
+	if err != nil {
+		return View{}, err
+	}
+	err = w.settle(ctx, view)
+	if err != nil {
+		return View{}, err
+	}
+	err = w.save(g)
+	if err != nil {
+		return View{}, err
+	}
+	return view, nil
+}
+
+// Файлы меняются раньше, чем сохраняется решение, поэтому каждое решение
+// повторяемо: если прошлый вызов успел поменять файлы и упал на сохранении,
+// повтор видит результат и только сохраняет состояние. Accept оставляет файлы
+// как есть, но только если они совпадают с post (или с post плюс запись этой
+// попытки в отчёте); rollback и refine возвращают worktree к pre.
+func (w Workspace) settle(ctx context.Context, v View) error {
+	a := v.Attempt
+	repo, err := w.worktreeRepo(ctx, v.Gate.Change)
+	if err != nil {
+		return err
+	}
+	err = checkHead(ctx, repo, v.Gate.Change, a)
+	if err != nil {
+		return err
+	}
+	if a.State != StateAccepted {
+		return revert(ctx, repo, a)
+	}
+
+	diverged, err := repo.Diverged(ctx, a.Post)
+	if err != nil {
+		return fmt.Errorf(postDiffErr, err)
+	}
+	report := w.reportPath(v.Gate.Change)
+	if len(diverged) == 0 {
+		return appendReport(v, report)
+	}
+	if slices.Equal(diverged, []string{report}) && reported(ctx, repo, v, report) {
+		return nil
+	}
+	return vcs.DivergedError{Files: diverged}
+}
+
+func revert(ctx context.Context, repo vcs.Repo, a Attempt) error {
+	left, err := repo.Diverged(ctx, a.Pre)
+	if err != nil {
+		return fmt.Errorf(preDiffErr, err)
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	before, err := repo.LoadUntracked(ctx, a.ignored, a.dirs)
+	if err != nil {
+		return fmt.Errorf("вернуть worktree к pre: %w", err)
+	}
+	err = repo.Restore(ctx, a.Pre, a.Post, before)
+	if err != nil {
+		return fmt.Errorf("вернуть worktree к pre: %w", err)
+	}
+	return nil
+}
+
+// Попытка в running отменяется возвратом к pre; то, что шаг успел сделать,
+// остаётся в post-снапшоте попытки. Повтор после сбоя берёт уже снятый post, а
+// не снимает новый: иначе post запомнил бы наполовину откаченное дерево.
+func (w Workspace) Abort(ctx context.Context, name, step string) (View, error) {
+	unlock, err := w.beginStep(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	defer unlock()
+
+	g, err := w.read(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	attempt, ok := g.Current()
+	if !ok {
+		err = w.unknownStep(name, step, ErrNotRunning)
+		return View{}, err
+	}
+	if attempt.State != StateRunning && attempt.State != StatePending {
+		return View{}, ErrNotRunning
+	}
+	repo, err := w.worktreeRepo(ctx, name)
+	if errors.Is(err, vcs.ErrLostWorktree) || errors.Is(err, vcs.ErrUnlinkedWorktree) {
+		return w.abortWithoutWorktree(ctx, g, attempt)
+	}
+	if err != nil {
+		return View{}, err
+	}
+	if attempt.State != StateRunning {
+		return View{}, ErrNotRunning
+	}
+	err = checkHead(ctx, repo, name, attempt)
+	if err != nil {
+		return View{}, err
+	}
+	changed, err := repo.Diverged(ctx, attempt.Pre)
+	if err != nil {
+		return View{}, fmt.Errorf(stepErr, step, name, err)
+	}
+	if len(changed) > 0 {
+		attempt, err = w.abortWork(ctx, repo, &g, attempt)
+		if err != nil {
+			return View{}, err
+		}
+	}
+	return w.closeAborted(ctx, g, attempt)
+}
+
+func (w Workspace) abortWork(ctx context.Context, repo vcs.Repo, g *Gate, a Attempt) (Attempt, error) {
+	if a.Post == "" {
+		ref := snapshotRef(g.Change, g.Step, a.Number, snapPost)
+		message := snapshotMessage(g.Change, g.Step, a.Number, snapPost)
+		post, err := repo.Snapshot(ctx, ref, message)
+		if err != nil {
+			return Attempt{}, fmt.Errorf(stepErr, g.Step, g.Change, err)
+		}
+		a.Post = post
+		g.setCurrent(a)
+		if err := w.save(*g); err != nil {
+			return Attempt{}, err
+		}
+	}
+	if err := revert(ctx, repo, a); err != nil {
+		return Attempt{}, err
+	}
+	return a, nil
+}
+
+// Без отката закрывается только попытка, у которой нет каталога: каталог, о
+// котором git забыл (репозиторий перенесли), хранит работу шага, и она ушла бы
+// в pre следующей попытки мимо гейта.
+func (w Workspace) abortWithoutWorktree(ctx context.Context, g Gate, a Attempt) (View, error) {
+	wtPath := w.worktreePath(g.Change)
+	_, err := os.Lstat(wtPath)
+	if err == nil {
+		return View{}, fmt.Errorf(stateLinkErr, ErrUnlinkedDir, wtPath)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return View{}, fmt.Errorf(worktreeErr, g.Change, err)
+	}
+	return w.closeAborted(ctx, g, a)
+}
+
+func (w Workspace) closeAborted(ctx context.Context, g Gate, a Attempt) (View, error) {
+	a.State = StateAborted
+	a.Decided = w.now()
+	g.setCurrent(a)
+	if err := w.save(g); err != nil {
+		return View{}, err
+	}
+	return w.view(ctx, g)
+}
+
+func (w Workspace) Comment(ctx context.Context, name, step, file string, line int, text string) (View, error) {
+	unlock, err := w.beginStep(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	defer unlock()
+
+	g, err := w.read(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	attempt, ok := g.Current()
+	if !ok {
+		err = w.unknownStep(name, step, ErrNotPending)
+		return View{}, err
+	}
+	if attempt.State != StatePending {
+		return View{}, ErrNotPending
+	}
+	if !validFile(file) {
+		return View{}, ErrBadPath
+	}
+	repo, err := w.worktreeRepo(ctx, name)
+	if err != nil {
+		return View{}, err
+	}
+	unfinished, err := w.acceptStarted(ctx, repo, g)
+	if err != nil {
+		return View{}, err
+	}
+	if unfinished {
+		return View{}, ErrAcceptUnfinished
+	}
+	err = checkPlace(ctx, repo, attempt.Post, file, line)
+	if err != nil {
+		return View{}, err
+	}
+
+	comments, err := w.comments(name, step)
+	if err != nil {
+		return View{}, err
+	}
+	entry := Comment{Attempt: attempt.Number, File: path.Clean(file), Line: line, Text: oneLine(text)}
+	comments = append(comments, entry)
+	err = w.saveComments(name, step, comments)
+	if err != nil {
+		return View{}, err
+	}
+	return w.view(ctx, g)
+}
+
+func checkPlace(ctx context.Context, repo vcs.Repo, post, file string, line int) error {
+	exists, err := repo.HasFile(ctx, post, file)
+	if err != nil {
+		return fmt.Errorf("найти %s в post: %w", file, err)
+	}
+	if !exists {
+		return ErrNoFile
+	}
+	data, err := repo.ReadBlob(ctx, post, file)
+	if err != nil {
+		return fmt.Errorf("прочитать %s из post: %w", file, err)
+	}
+	if line < 1 || line > lineCount(data) {
+		return ErrLineRange
+	}
+	return nil
+}
+
+// Комментарий после прерванного accept изменил бы запись, которую повтор accept
+// ищет в отчёте, и гейт заперся бы.
+func (w Workspace) acceptStarted(ctx context.Context, repo vcs.Repo, g Gate) (bool, error) {
+	a, _ := g.Current()
+	diverged, err := repo.Diverged(ctx, a.Post)
+	if err != nil {
+		return false, fmt.Errorf(postDiffErr, err)
+	}
+	report := w.reportPath(g.Change)
+	if !slices.Equal(diverged, []string{report}) {
+		return false, nil
+	}
+	v, err := w.view(ctx, g)
+	if err != nil {
+		return false, err
+	}
+	v.Attempt.State = StateAccepted
+	started := reported(ctx, repo, v, report)
+	return started, nil
+}
+
+func (w Workspace) Show(ctx context.Context, name, step string) (View, error) {
+	if err := w.checkName(ctx, name); err != nil {
+		return View{}, err
+	}
+	if err := w.checkLinks(name); err != nil {
+		return View{}, err
+	}
+	if !validStep(step) {
+		steps := w.knownSteps(name)
+		return View{}, NotFoundError{Step: step, Steps: steps}
+	}
+	g, err := w.read(ctx, name, step)
+	if err != nil {
+		return View{}, err
+	}
+	if len(g.Attempts) == 0 {
+		err = w.unknownStep(name, step, NoAttemptsError{Step: step})
+		return View{}, err
+	}
+	return w.view(ctx, g)
+}
+
+func (w Workspace) List(ctx context.Context, names []string) ([]View, error) {
+	if len(names) == 0 {
+		if err := w.checkDirs(gatesDir, worktreeDir); err != nil {
+			return nil, err
+		}
+		all, err := w.entries(gatesDir)
+		if err != nil {
+			return nil, err
+		}
+		names = all
+	}
+	var views []View
+	for _, name := range names {
+		if w.repo.CheckRefName(ctx, name) != nil {
+			continue
+		}
+		gates, err := w.gatesOf(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range gates {
+			view, err := w.view(ctx, g)
+			if err != nil {
+				return nil, err
+			}
+			views = append(views, view)
+		}
+	}
+	return views, nil
+}
+
+func (w Workspace) view(ctx context.Context, g Gate) (View, error) {
+	attempt, _ := g.Current()
+	wtPath := w.worktreePath(g.Change)
+	v := View{Gate: g, Attempt: attempt, Worktree: wtPath}
+	if attempt.Post != "" {
+		files, err := w.repo.Changes(ctx, attempt.Pre, attempt.Post)
+		if err != nil {
+			return View{}, fmt.Errorf(stepErr, g.Step, g.Change, err)
+		}
+		v.Files = files
+	}
+	comments, err := w.comments(g.Change, g.Step)
+	if err != nil {
+		return View{}, err
+	}
+	v.Comments = ofAttempt(comments, attempt.Number)
+	return v, nil
+}
+
+func lineCount(data []byte) int {
+	n := bytes.Count(data, []byte(lineBreak))
+	if len(data) > 0 && !bytes.HasSuffix(data, []byte(lineBreak)) {
+		n++
+	}
+	return n
+}
+
+// Одна строка без управляющих символов: перевод строки в тексте сделал бы из
+// записи в report.md новую строку markdown, вплоть до чекбокса.
+func oneLine(text string) string {
+	clean := strings.Map(func(r rune) rune {
+		if invisible(r) {
+			return space
+		}
+		return r
+	}, text)
+	return strings.TrimSpace(clean)
+}

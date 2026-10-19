@@ -179,3 +179,33 @@ func TestParseCheckbox(t *testing.T) {
 		})
 	}
 }
+
+func TestClearMarks(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "отметки любых видов", in: "- [x] a\n* [X] b\n  + [~] c\n", want: "- [ ] a\n* [ ] b\n  + [ ] c\n"},
+		{
+			name: "текст и ссылки не трогаются",
+			in:   "Текст [x] внутри\n- [ссылка](url)\n",
+			want: "Текст [x] внутри\n- [ссылка](url)\n",
+		},
+		{name: "пустой чекбокс в конце строки", in: "- [x]\n", want: "- [ ]\n"},
+		{name: "открытая задача остаётся открытой", in: "- [ ] a\n", want: "- [ ] a\n"},
+		{
+			name: "пример в блоке кода — текст",
+			in:   "- [x] a\n```\n- [x] пример\n```\n",
+			want: "- [ ] a\n```\n- [x] пример\n```\n",
+		},
+		{name: "закомментированная задача — текст", in: "<!--\n- [x] старое\n-->\n", want: "<!--\n- [x] старое\n-->\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClearMarks([]byte(tc.in))
+
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}

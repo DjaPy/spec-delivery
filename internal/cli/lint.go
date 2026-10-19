@@ -22,9 +22,9 @@ func newLintCmd() *cobra.Command {
 			return runLint(cmd, args, root, strict, asJSON)
 		},
 	}
-	cmd.Flags().StringVar(&root, "root", "", "корень проекта (по умолчанию ищется от рабочего каталога)")
+	cmd.Flags().StringVar(&root, flagRoot, "", usageRoot)
 	cmd.Flags().BoolVar(&strict, "strict", false, "считать предупреждения ошибками")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "машиночитаемый вывод")
+	cmd.Flags().BoolVar(&asJSON, flagJSON, false, usageJSON)
 	return cmd
 }
 

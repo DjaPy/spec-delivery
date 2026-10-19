@@ -103,6 +103,7 @@ func TestVersionJSON(t *testing.T) {
 		"version":      "1.2.3",
 		"statusSchema": float64(Schema),
 		"lintSchema":   float64(LintSchema),
+		"gateSchema":   float64(GateSchema),
 	}, doc)
 }
 
@@ -261,6 +262,29 @@ func TestLintHumanOutput(t *testing.T) {
 			var buf bytes.Buffer
 			require.NoError(t, Lint(&buf, c.findings))
 			assert.Equal(t, c.want, buf.String())
+		})
+	}
+}
+
+func TestTerminalTextIsSanitized(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		show func(string) string
+		want string
+	}{
+		{name: "bidi в имени файла", in: "report\u202emd.sh", show: Printable, want: "report�md.sh"},
+		{name: "ESC в имени файла", in: "a\x1b]0;x\a.go", show: Printable, want: "a�]0;x�.go"},
+		{
+			name: "перевод строки из stderr git",
+			in:   "fatal: one\nfatal: two",
+			show: OneLine,
+			want: "fatal: one fatal: two",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.show(tc.in))
 		})
 	}
 }

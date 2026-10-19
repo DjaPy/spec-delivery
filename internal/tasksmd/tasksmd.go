@@ -1,7 +1,9 @@
 package tasksmd
 
 import (
+	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/djapy/workflow-sdd/internal/mdscan"
@@ -12,6 +14,34 @@ var (
 	checkboxRe      = regexp.MustCompile(`^[ \t]*([-*+])[ \t]+\[([^\]]*)\](?:[ \t]+(.*))?[ \t]*$`)
 	looseCheckboxRe = regexp.MustCompile(`^[-*+][ \t]*\[[^\]]*\](?:[^(\[]|$)`)
 )
+
+const (
+	boxOpen    = "["
+	boxClose   = "]"
+	clearedBox = "[ ]"
+)
+
+// Текст с открытыми чекбоксами: две версии, различающиеся только отметками,
+// после этого совпадают. Чекбокс узнаётся тем же разбором, что в Parse: в блоке
+// кода и комментарии отметка остаётся как есть — это текст, а не задача.
+func ClearMarks(data []byte) []byte {
+	var (
+		out bytes.Buffer
+		raw = slices.Collect(bytes.Lines(data))
+	)
+	mdscan.Walk(data, func(line mdscan.Line) {
+		text := raw[line.Num-1]
+		box, ok := ParseCheckbox(line.Text)
+		if line.Fenced || line.Comment || !ok {
+			out.Write(text)
+			return
+		}
+		marked := boxOpen + box.Box + boxClose
+		cleared := bytes.Replace(text, []byte(marked), []byte(clearedBox), 1)
+		out.Write(cleared)
+	})
+	return out.Bytes()
+}
 
 type Checkbox struct {
 	Marker string

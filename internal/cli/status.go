@@ -22,8 +22,8 @@ func newStatusCmd() *cobra.Command {
 			return runStatus(cmd, args, root, asJSON)
 		},
 	}
-	cmd.Flags().StringVar(&root, "root", "", "корень проекта (по умолчанию ищется от рабочего каталога)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "машиночитаемый вывод")
+	cmd.Flags().StringVar(&root, flagRoot, "", usageRoot)
+	cmd.Flags().BoolVar(&asJSON, flagJSON, false, usageJSON)
 	return cmd
 }
 

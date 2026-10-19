@@ -15,6 +15,7 @@ import (
 const (
 	TasksFile    = "tasks.md"
 	ProposalFile = "proposal.md"
+	ReportFile   = "report.md"
 
 	modeHeading = "mode"
 )
