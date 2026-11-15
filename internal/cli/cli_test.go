@@ -257,7 +257,8 @@ func TestStatusJSON(t *testing.T) {
 	assert.Equal(t, root, doc.Root)
 	require.Len(t, doc.Changes, 2)
 
-	assert.JSONEq(t, "true", string(doc.Changes[0].Ready))
+	assert.JSONEq(t, "null", string(doc.Changes[0].Ready), "без sdd.yaml закрытая работа не делает change готовым")
+	assert.Equal(t, "checks-missing", doc.Changes[0].Reason)
 	assert.Empty(t, doc.Changes[0].Details, "разделы отдаются только для одного change'а")
 
 	assert.JSONEq(t, "null", string(doc.Changes[1].Ready), "невыводимая готовность едет как null")

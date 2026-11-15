@@ -18,6 +18,7 @@ const (
 	CodeIOError     = 14
 	CodePreflight   = 15
 	CodeGatePending = 16
+	CodeChecks      = 17
 )
 
 const (
@@ -49,7 +50,7 @@ func NewRoot(version string) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newStatusCmd(), newLintCmd(), newStepCmd(), newGateCmd(), newVersionCmd(version))
+	root.AddCommand(newStatusCmd(), newLintCmd(), newStepCmd(), newGateCmd(), newCheckCmd(), newVersionCmd(version))
 	return root
 }
 

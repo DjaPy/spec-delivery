@@ -4,14 +4,15 @@
 Бинарь `sdd` — источник правды о состоянии работы: он читает артефакты OpenSpec и
 отвечает, что сейчас есть. Полный замысел — в [docs/design.md](docs/design.md).
 
-Сейчас реализованы три вехи: `core-model` — разбор `tasks.md`, готовность change'а и
+Сейчас реализованы четыре вехи: `core-model` — разбор `tasks.md`, готовность change'а и
 команда `status`; `lint` — проверка формы артефактов с указанием файла, строки и правила;
 `snapshots-gate` — шаг change'а в отдельном worktree со снапшотами до и после и гейт с
-решением accept, refine или rollback.
+решением accept, refine или rollback; `checks` — проверки проекта и их учёт в гейте и
+готовности.
 
 ## Установка
 
-Нужен Go 1.27 или новее.
+Нужен Go 1.27.3 или новее.
 
 ```
 go install github.com/djapy/workflow-sdd/cmd/sdd@latest
@@ -23,7 +24,8 @@ go install github.com/djapy/workflow-sdd/cmd/sdd@latest
 make build      # bin/sdd
 ```
 
-`make` берёт `go` из PATH; другую версию можно задать через `make GO=go1.27.0 build`.
+`make` сначала ищет `go1.27.3` в PATH, затем `go`; другую версию можно задать через
+`make GO=/путь/к/go build`.
 
 ## Разработка
 
@@ -55,10 +57,12 @@ CI запускает те же цели и тоже только проверя
 ```
 sdd status [<change>] [--root <путь>] [--json]
 sdd lint   [<change>] [--root <путь>] [--json] [--strict]
+sdd check  fast|full [--root <путь>] [--json]
 sdd step   start|finish|abort <change> <step> [--root <путь>]
 sdd gate   list [<change>] | show <change> <step> [--json] [--root <путь>]
 sdd gate   comment <change> <step> <file>:<line> <текст>
-sdd gate   accept | rollback <change> <step>
+sdd gate   accept <change> <step> [--reason <текст>]
+sdd gate   rollback <change> <step>
 sdd gate   refine doc|code|both <change> <step>
 sdd version [--json]
 ```
@@ -81,8 +85,45 @@ core-model  не готов: open-work — 6. Правки по ревью, Revi
 С `--json` выводится один документ с полем `schema` — это контракт для скриптов и
 будущих IDE-клиентов. Готовность едет как `true`, `false` или `null`, а рядом всегда
 есть `readyReason`, когда она не `true`. Поддерживаемые номера схем называет
-`sdd version --json`: `statusSchema` для `status`, `lintSchema` для `lint` и `gateSchema`
-для `gate`.
+`sdd version --json`: `statusSchema` для `status`, `lintSchema` для `lint`, `gateSchema`
+для `gate` и `checkSchema` для `check`.
+
+## Проверки проекта
+
+Команды проверок задаются в `sdd.yaml` в корне проекта:
+
+```yaml
+checks:
+  fast:
+    - name: lint
+      run: make lint
+  full:
+    - name: test
+      run: make test
+      timeout: 15m
+```
+
+Имена проверок внутри набора уникальны, `run` исполняется через `sh -c` в корне
+проекта; таймаут по умолчанию — 10 минут. Пустой или отсутствующий набор считается
+ненастроенным. Запускайте только команды из доверенного `sdd.yaml`.
+
+```
+sdd check fast
+sdd check full --json
+```
+
+Прогон привязан к содержимому текущей рабочей копии, включая неотслеживаемые файлы,
+кроме игнорируемых. Если дерево изменилось во время проверки, результат `invalid`.
+Последний результат сохраняется в `.sdd/runs/checks/<дерево>/<набор>.yaml` основного
+дерева; прерванный прогон запись не заменяет. `--json` выдаёт документ схемы
+`checkSchema`, красный или недействительный прогон возвращает код 17.
+
+После закрытия задач `status` требует зелёный `full` на текущем дереве. Причины
+`checks-missing`, `tree-unknown`, `checks-stale` и `checks-invalid` дают `null`:
+соответственно набор не настроен, дерево не определено, результата для него нет или
+прогон изменил дерево. `checks-failed` даёт `false`. Открытая работа имеет приоритет.
+Сначала примите шаги, затем запустите `sdd check full` и `sdd status`: accept меняет
+`report.md`, поэтому более ранний прогон может устареть.
 
 ## Проверка формы
 
@@ -180,7 +221,9 @@ demo шаг 1 — 1. Комментарий в README
 Решения по гейту:
 
 - `sdd gate accept` — worktree остаётся как есть, в `openspec/changes/<change>/report.md`
-  дописывается запись о шаге (отчёт только растёт, чекбоксов в нём нет);
+  дописывается запись о шаге (отчёт только растёт, чекбоксов в нём нет). Нужен зелёный
+  `sdd check fast` в worktree на дереве post; иначе требуется `--reason <текст>`, и
+  причина записывается как отклонение;
 - `sdd gate rollback` — worktree возвращается к pre-снапшоту;
 - `sdd gate refine doc|code|both` — то же, что rollback, но вид правки и комментарии
   попытки переходят в следующую попытку шага: её `step start` их покажет с пометкой
@@ -256,6 +299,7 @@ change'а или смена ветки в worktree во время шага — 
 | 14 | сбой окружения: рабочий каталог недоступен, вывод не пишется или `git` завершился ошибкой |
 | 15 | предусловие команды не выполнено, команда ничего не изменила, причина названа в сообщении: например, нет `git`, шаг уже идёт, worktree разошёлся со снапшотом |
 | 16 | у change'а есть нерешённый гейт |
+| 17 | `CHECKS`: проверки завершились с ошибкой или прогон недействителен |
 
 ## Лицензия
 

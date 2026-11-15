@@ -1,0 +1,15 @@
+checks:
+  fast:
+    - name: lint
+      run: make lint
+    - name: test
+      run: make test
+  full:
+    - name: test
+      run: make test
+    - name: lint
+      run: make lint
+    - name: lint-specs
+      run: make lint-specs
+    - name: dependencies
+      run: make check-dependencies

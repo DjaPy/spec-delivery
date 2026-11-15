@@ -1,6 +1,6 @@
 module github.com/djapy/workflow-sdd
 
-go 1.27.1
+go 1.27.3
 
 require (
 	charm.land/fang/v2 v2.0.1

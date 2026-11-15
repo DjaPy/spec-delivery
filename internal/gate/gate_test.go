@@ -400,7 +400,7 @@ func TestDecisionRefuses(t *testing.T) {
 		{
 			name: "решение уже принято",
 			setup: func(f fixture, t *testing.T) {
-				_, err := f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+				_, err := f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка решения")
 				require.NoError(t, err)
 			},
 			want: gate.ErrNotPending,
@@ -544,7 +544,7 @@ func TestReportOnlyGrows(t *testing.T) {
 	_, err = f.ws.Comment(t.Context(), "demo", "1", "a.go", 1, "строка\n- [ ] не задача")
 	require.NoError(t, err)
 
-	accepted, err := f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	accepted, err := f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка отчёта")
 
 	require.NoError(t, err)
 	assert.Equal(t, gate.StateAccepted, accepted.Attempt.State)
@@ -560,7 +560,7 @@ func TestReportOnlyGrows(t *testing.T) {
 	f.write(t, map[string]string{"b.go": "package a\n"})
 	_, err = f.ws.Finish(t.Context(), "demo", "2")
 	require.NoError(t, err)
-	_, err = f.ws.Decide(t.Context(), "demo", "2", gate.StateAccepted, "")
+	_, err = f.ws.DecideWithReason(t.Context(), "demo", "2", gate.StateAccepted, "", "проверка отчёта")
 	require.NoError(t, err)
 
 	second := f.read(t, reportFile)
@@ -685,7 +685,7 @@ func TestAcceptIsRepeatableAfterSaveFailure(t *testing.T) {
 	gateFile := filepath.Join(f.main, ".sdd", "gates", "demo", "1", "gate.yaml")
 	pending, err := os.ReadFile(gateFile)
 	require.NoError(t, err)
-	_, err = f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	_, err = f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора")
 	require.NoError(t, err)
 	// Отчёт дописан, а решение «не сохранилось»: файл гейта снова pending, а
 	// время решения в записи — от прошлого вызова.
@@ -696,7 +696,9 @@ func TestAcceptIsRepeatableAfterSaveFailure(t *testing.T) {
 	earlier := regexp.MustCompile(`- время: \S+`).ReplaceAllString(string(written), "- время: 2001-01-01T00:00:00Z")
 	require.NoError(t, os.WriteFile(reportFile, []byte(earlier), 0o600))
 
-	view, err := f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	_, err = f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "другая причина")
+	require.Error(t, err)
+	view, err := f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора")
 
 	require.NoError(t, err)
 	assert.Equal(t, gate.StateAccepted, view.Attempt.State)
@@ -942,7 +944,7 @@ func TestCarriedCommentsAreMarkedInReport(t *testing.T) {
 	_, err = f.ws.Finish(t.Context(), "demo", "1")
 	require.NoError(t, err)
 
-	_, err = f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	_, err = f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка комментариев")
 
 	require.NoError(t, err)
 	report := f.read(t, "openspec/changes/demo/report.md")
@@ -967,7 +969,7 @@ func TestMonorepoProject(t *testing.T) {
 	finished, err := ws.Finish(t.Context(), "demo", "1")
 	require.NoError(t, err)
 	assert.Equal(t, "proj/openspec/changes/demo/tasks.md", finished.Attempt.Findings[0].File)
-	_, err = ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	_, err = ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка монорепозитория")
 	require.NoError(t, err)
 
 	_, err = ws.Start(t.Context(), "demo", "2")
@@ -1130,7 +1132,7 @@ func TestReportLinkIsRefused(t *testing.T) {
 			_, err := f.ws.Finish(t.Context(), "demo", "1")
 			require.NoError(t, err)
 
-			_, err = f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+			_, err = f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка ссылки")
 
 			require.ErrorIs(t, err, gate.ErrReportLink)
 			assert.Equal(t, "package a\n", f.read(t, "a.go"))
@@ -1336,14 +1338,14 @@ func TestNewGateIgnoresLeftoverPost(t *testing.T) {
 func TestCommentAfterInterruptedAccept(t *testing.T) {
 	f := newPending(t)
 	unlock := lockStepDir(t, f)
-	_, err := f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	_, err := f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора")
 	require.Error(t, err)
 	unlock()
 
 	_, err = f.ws.Comment(t.Context(), "demo", "1", "a.go", 1, "проверить")
 
 	require.ErrorIs(t, err, gate.ErrAcceptUnfinished)
-	view, err := f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	view, err := f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора")
 	require.NoError(t, err)
 	assert.Equal(t, gate.StateAccepted, view.Attempt.State)
 	report := f.read(t, "openspec/changes/demo/report.md")
@@ -1374,7 +1376,7 @@ func TestDecisionRefusesStaleFinish(t *testing.T) {
 	require.ErrorIs(t, err, gate.ErrStaleFinish)
 	_, err = f.ws.Finish(t.Context(), "demo", "1")
 	require.NoError(t, err)
-	view, err := f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
+	view, err := f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора finish")
 	require.NoError(t, err)
 	assert.Equal(t, gate.StateAccepted, view.Attempt.State)
 }

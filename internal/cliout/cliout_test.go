@@ -104,6 +104,7 @@ func TestVersionJSON(t *testing.T) {
 		"statusSchema": float64(Schema),
 		"lintSchema":   float64(LintSchema),
 		"gateSchema":   float64(GateSchema),
+		"checkSchema":  float64(CheckSchema),
 	}, doc)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"syscall"
 
 	"charm.land/fang/v2"
 
@@ -13,7 +14,8 @@ import (
 var version = "dev"
 
 func main() {
-	err := fang.Execute(context.Background(), cli.NewRoot(version), fang.WithVersion(version))
+	opts := options()
+	err := fang.Execute(context.Background(), cli.NewRoot(version), opts...)
 	if err == nil {
 		os.Exit(cli.CodeOK)
 	}
@@ -22,4 +24,12 @@ func main() {
 		os.Exit(exit.Code)
 	}
 	os.Exit(cli.CodeUsage)
+}
+
+func options() []fang.Option {
+	opts := []fang.Option{
+		fang.WithVersion(version),
+		fang.WithNotifySignal(os.Interrupt, syscall.SIGTERM),
+	}
+	return opts
 }

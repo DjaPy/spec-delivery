@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	Schema     = 1
-	LintSchema = 1
-	GateSchema = 1
+	Schema      = 1
+	LintSchema  = 1
+	GateSchema  = 1
+	CheckSchema = 1
 
 	jsonErr = "записать json: %w"
 )
@@ -57,6 +58,7 @@ type versionDoc struct {
 	StatusSchema int    `json:"statusSchema"`
 	LintSchema   int    `json:"lintSchema"`
 	GateSchema   int    `json:"gateSchema"`
+	CheckSchema  int    `json:"checkSchema"`
 }
 
 type findingView struct {
@@ -148,7 +150,13 @@ func StatusJSON(w io.Writer, root string, changes []model.Change, details bool) 
 }
 
 func VersionJSON(w io.Writer, version string) error {
-	doc := versionDoc{Version: version, StatusSchema: Schema, LintSchema: LintSchema, GateSchema: GateSchema}
+	doc := versionDoc{
+		Version:      version,
+		StatusSchema: Schema,
+		LintSchema:   LintSchema,
+		GateSchema:   GateSchema,
+		CheckSchema:  CheckSchema,
+	}
 	return writeJSON(w, doc)
 }
 

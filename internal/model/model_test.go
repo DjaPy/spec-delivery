@@ -160,6 +160,54 @@ func TestReady(t *testing.T) {
 	}
 }
 
+func TestWithChecks(t *testing.T) {
+	ready := Verdict{Ready: ReadyYes}
+	openWork := Verdict{Ready: ReadyNo, Reason: ReasonOpenWork, Sections: []string{"1. Impl"}}
+	noTasks := Verdict{Ready: ReadyUnknown, Reason: ReasonNoTasks}
+
+	cases := []struct {
+		name    string
+		verdict Verdict
+		full    FullCheck
+		want    Verdict
+	}{
+		{name: "зелёный full", verdict: ready, full: FullPassed, want: ready},
+		{
+			name: "проверки не настроены", verdict: ready, full: FullMissing,
+			want: Verdict{Ready: ReadyUnknown, Reason: ReasonChecksMissing},
+		},
+		{
+			name: "дерево не узнать", verdict: ready, full: FullTreeUnknown,
+			want: Verdict{Ready: ReadyUnknown, Reason: ReasonTreeUnknown},
+		},
+		{
+			name: "нет прогона на дереве", verdict: ready, full: FullUnchecked,
+			want: Verdict{Ready: ReadyUnknown, Reason: ReasonChecksStale},
+		},
+		{
+			name: "прогон поменял дерево", verdict: ready, full: FullInvalid,
+			want: Verdict{Ready: ReadyUnknown, Reason: ReasonChecksInvalid},
+		},
+		{
+			name: "красный full", verdict: ready, full: FullFailed,
+			want: Verdict{Ready: ReadyNo, Reason: ReasonChecksFailed},
+		},
+		{
+			name: "незнакомый итог — нет прогона", verdict: ready, full: FullCheck("green"),
+			want: Verdict{Ready: ReadyUnknown, Reason: ReasonChecksStale},
+		},
+		{name: "открытая работа важнее проверок", verdict: openWork, full: FullMissing, want: openWork},
+		{name: "невыводимый вердикт не трогается", verdict: noTasks, full: FullFailed, want: noTasks},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := WithChecks(c.verdict, c.full)
+			assert.Equal(t, c.want, got)
+		})
+	}
+}
+
 func TestCountsForSeparatesAgentAndHuman(t *testing.T) {
 	sections := []Section{
 		{Kind: KindImpl, Total: 4, Done: 4},

@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/djapy/workflow-sdd/internal/checks"
 	"github.com/djapy/workflow-sdd/internal/gate"
 )
 
@@ -82,9 +83,16 @@ type gateView struct {
 	Refine   nullable          `json:"refine"`
 	Pre      nullable          `json:"pre"`
 	Post     nullable          `json:"post"`
+	Checks   *gateChecks       `json:"checks"`
+	Reason   nullable          `json:"reason"`
 	Files    []fileView        `json:"files"`
 	Findings []gateFindingView `json:"findings"`
 	Comments []commentView     `json:"comments"`
+}
+
+type gateChecks struct {
+	Fast checks.State `json:"fast"`
+	Full checks.State `json:"full"`
 }
 
 type gateDoc struct {
@@ -112,9 +120,13 @@ func toGateView(v gate.View) gateView {
 		Refine:   nullable(a.Refine),
 		Pre:      nullable(a.Pre),
 		Post:     nullable(a.Post),
+		Reason:   nullable(a.Reason),
 		Files:    make([]fileView, 0, len(v.Files)),
 		Findings: make([]gateFindingView, 0, len(a.Findings)),
 		Comments: make([]commentView, 0, len(v.Comments)),
+	}
+	if a.Post != "" {
+		gv.Checks = &gateChecks{Fast: v.Checks.Fast, Full: v.Checks.Full}
 	}
 	for _, f := range v.Files {
 		gv.Files = append(gv.Files, fileView{Path: f.Path, Status: f.Status})
@@ -182,6 +194,15 @@ func GateShow(out io.Writer, v gate.View) error {
 	}
 	snapshots := labelStyle.Render(indent+"снапшоты: ") + abbrev(a.Pre) + arrow + abbrev(a.Post)
 	lines = append(lines, snapshots)
+	if a.Post != "" {
+		lines = append(
+			lines,
+			fmt.Sprintf("  проверки: fast %s, full %s", checkLabel(v.Checks.Fast), checkLabel(v.Checks.Full)),
+		)
+	}
+	if a.Reason != "" {
+		lines = append(lines, "  причина: "+OneLine(a.Reason))
+	}
 	if len(v.Files) > 0 {
 		lines = append(lines, labelStyle.Render(indent+"файлы:"))
 		for _, f := range v.Files {
@@ -200,6 +221,13 @@ func GateShow(out io.Writer, v gate.View) error {
 		lines = append(lines, labelStyle.Render(indent+"diff: ")+Printable(diff))
 	}
 	return writeLines(out, lines)
+}
+
+func checkLabel(state checks.State) string {
+	if state == checks.StateUnchecked {
+		return "не проверено"
+	}
+	return string(state)
 }
 
 func Decided(out io.Writer, v gate.View) error {

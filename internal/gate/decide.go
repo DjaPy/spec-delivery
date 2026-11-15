@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/djapy/workflow-sdd/internal/checks"
 	"github.com/djapy/workflow-sdd/internal/vcs"
 )
 
@@ -34,8 +35,22 @@ func validDecision(state State, kind Refine) bool {
 // Решение принимается только по тому, что показал гейт: если worktree успели
 // поменять после finish, ни отчёт, ни откат не трогают чужую правку.
 func (w Workspace) Decide(ctx context.Context, name, step string, state State, kind Refine) (View, error) {
+	return w.DecideWithReason(ctx, name, step, state, kind, "")
+}
+
+func (w Workspace) DecideWithReason(
+	ctx context.Context,
+	name, step string,
+	state State,
+	kind Refine,
+	reason string,
+) (View, error) {
 	if !validDecision(state, kind) {
 		return View{}, ErrBadDecision
+	}
+	if reason != "" &&
+		(state != StateAccepted || strings.TrimSpace(reason) == "" || strings.ContainsAny(reason, "\r\n")) {
+		return View{}, UsageError{"причина должна быть непустой строкой для accept"}
 	}
 	unlock, err := w.beginStep(ctx, name, step)
 	if err != nil {
@@ -61,6 +76,7 @@ func (w Workspace) Decide(ctx context.Context, name, step string, state State, k
 
 	attempt.State = state
 	attempt.Decided = w.now()
+	attempt.Reason = reason
 	if state == StateRefined {
 		attempt.Refine = kind
 	}
@@ -105,9 +121,14 @@ func (w Workspace) settle(ctx context.Context, v View) error {
 	}
 	report := w.reportPath(v.Gate.Change)
 	if len(diverged) == 0 {
+		if v.Checks.Fast != checks.StatePassed && a.Reason == "" {
+			return PreflightError{
+				fmt.Sprintf("fast: %s; выполните sdd check fast в worktree или укажите --reason", v.Checks.Fast),
+			}
+		}
 		return appendReport(v, report)
 	}
-	if slices.Equal(diverged, []string{report}) && reported(ctx, repo, v, report) {
+	if slices.Equal(diverged, []string{report}) && reported(ctx, repo, v, report, true) {
 		return nil
 	}
 	return vcs.DivergedError{Files: diverged}
@@ -312,7 +333,7 @@ func (w Workspace) acceptStarted(ctx context.Context, repo vcs.Repo, g Gate) (bo
 		return false, err
 	}
 	v.Attempt.State = StateAccepted
-	started := reported(ctx, repo, v, report)
+	started := reported(ctx, repo, v, report, false)
 	return started, nil
 }
 
@@ -374,6 +395,11 @@ func (w Workspace) view(ctx context.Context, g Gate) (View, error) {
 	wtPath := w.worktreePath(g.Change)
 	v := View{Gate: g, Attempt: attempt, Worktree: wtPath}
 	if attempt.Post != "" {
+		outcomes, err := w.checkOutcomes(ctx, attempt.Post)
+		if err != nil {
+			return View{}, err
+		}
+		v.Checks = outcomes
 		files, err := w.repo.Changes(ctx, attempt.Pre, attempt.Post)
 		if err != nil {
 			return View{}, fmt.Errorf(stepErr, g.Step, g.Change, err)
@@ -386,6 +412,22 @@ func (w Workspace) view(ctx context.Context, g Gate) (View, error) {
 	}
 	v.Comments = ofAttempt(comments, attempt.Number)
 	return v, nil
+}
+
+func (w Workspace) checkOutcomes(ctx context.Context, post string) (CheckOutcomes, error) {
+	tree, err := w.repo.CommitTree(ctx, post)
+	if err != nil {
+		return CheckOutcomes{}, fmt.Errorf("проверки post: %w", err)
+	}
+	fast, err := w.Outcome(tree, checks.LevelFast)
+	if err != nil {
+		return CheckOutcomes{}, err
+	}
+	full, err := w.Outcome(tree, checks.LevelFull)
+	if err != nil {
+		return CheckOutcomes{}, err
+	}
+	return CheckOutcomes{Fast: fast, Full: full}, nil
 }
 
 func lineCount(data []byte) int {

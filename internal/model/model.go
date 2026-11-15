@@ -52,6 +52,25 @@ const (
 	ReasonNoImpl           = "no-impl"
 	ReasonReviewMissing    = "review-missing"
 	ReasonOpenWork         = "open-work"
+
+	ReasonChecksMissing = "checks-missing"
+	ReasonTreeUnknown   = "tree-unknown"
+	ReasonChecksStale   = "checks-stale"
+	ReasonChecksInvalid = "checks-invalid"
+	ReasonChecksFailed  = "checks-failed"
+)
+
+// FullCheck — итог набора checks.full на текущем дереве так, как его видит
+// вердикт: не только результат прогона, но и «не настроен» и «дерева не узнать».
+type FullCheck string
+
+const (
+	FullMissing     FullCheck = "missing"
+	FullTreeUnknown FullCheck = "tree-unknown"
+	FullUnchecked   FullCheck = "unchecked"
+	FullInvalid     FullCheck = "invalid"
+	FullFailed      FullCheck = "failed"
+	FullPassed      FullCheck = "passed"
 )
 
 type Readiness string
@@ -168,6 +187,29 @@ func Ready(sections []Section) Verdict {
 		return Verdict{Ready: ReadyNo, Reason: ReasonOpenWork, Sections: names}
 	}
 	return Verdict{Ready: ReadyYes}
+}
+
+// WithChecks применяет правила проверок только к вердикту true: change с
+// открытой работой проверками не оценивается. Незнакомый итог — «нет прогона»,
+// а не готовность.
+func WithChecks(v Verdict, full FullCheck) Verdict {
+	if v.Ready != ReadyYes {
+		return v
+	}
+	switch full {
+	case FullPassed:
+		return v
+	case FullMissing:
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonChecksMissing}
+	case FullTreeUnknown:
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonTreeUnknown}
+	case FullInvalid:
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonChecksInvalid}
+	case FullFailed:
+		return Verdict{Ready: ReadyNo, Reason: ReasonChecksFailed}
+	default:
+		return Verdict{Ready: ReadyUnknown, Reason: ReasonChecksStale}
+	}
 }
 
 func hasKind(sections []Section, kind Kind) bool {

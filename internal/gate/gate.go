@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/djapy/workflow-sdd/internal/change"
+	"github.com/djapy/workflow-sdd/internal/checks"
 	"github.com/djapy/workflow-sdd/internal/project"
 	"github.com/djapy/workflow-sdd/internal/vcs"
 )
@@ -99,6 +100,7 @@ type Attempt struct {
 	Findings []Finding `yaml:"findings,omitempty"`
 	Started  time.Time `yaml:"started"`
 	Decided  time.Time `yaml:"decided,omitempty"`
+	Reason   string    `yaml:"reason,omitempty"`
 
 	ignored string
 	dirs    string
@@ -158,6 +160,12 @@ type View struct {
 	Worktree string
 	Files    []vcs.FileChange
 	Comments []Comment
+	Checks   CheckOutcomes
+}
+
+type CheckOutcomes struct {
+	Fast checks.State
+	Full checks.State
 }
 
 type PreflightError struct{ msg string }

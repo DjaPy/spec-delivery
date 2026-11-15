@@ -327,6 +327,18 @@ func (r Repo) resolve(ctx context.Context, rev string) (string, error) {
 	return hash, nil
 }
 
+// CommitTree возвращает дерево проверенного хеша коммита для поиска прогонов.
+func (r Repo) CommitTree(ctx context.Context, commit string) (string, error) {
+	if !ValidHash(commit) {
+		return "", fmt.Errorf("неверный хеш коммита: %q", commit)
+	}
+	tree, err := r.resolve(ctx, commit+treeSuffix)
+	if err != nil {
+		return "", fmt.Errorf("дерево коммита: %w", err)
+	}
+	return tree, nil
+}
+
 // Изменения от from к to в формате --raw: из него же видно, что путь — подмодуль.
 func (r Repo) Changes(ctx context.Context, from, to string) ([]FileChange, error) {
 	out, err := r.output(

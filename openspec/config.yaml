@@ -4,7 +4,7 @@ context: |
   workflow-sdd: open-source spec-driven development tool for CLI coding agents
   (Claude Code, Codex, pi, oh-my-pi). Full design: docs/design.md (source of truth for
   architecture decisions; milestones in section 9).
-  Tech: single Go binary `sdd` (Go 1.27, stdlib-first). Service-shaped code uses
+  Tech: single Go binary `sdd` (Go 1.27.3, stdlib-first). Service-shaped code uses
   github.com/DjaPy/gokit-services (core/entrypoint, core/service, workerpool, periodic —
   stdlib-only packages); tests use testify. IDE clients later
   (JetBrains/Kotlin, VS Code/TS) as thin JSON-RPC clients over `sdd serve --stdio`.

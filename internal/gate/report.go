@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/djapy/workflow-sdd/internal/checks"
 	"github.com/djapy/workflow-sdd/internal/vcs"
 )
 
@@ -64,7 +65,7 @@ func appendReport(v View, file string) error {
 	return nil
 }
 
-func reported(ctx context.Context, repo vcs.Repo, v View, file string) bool {
+func reported(ctx context.Context, repo vcs.Repo, v View, file string, compareReason bool) bool {
 	current, err := readWorktreeFile(v.Worktree, file)
 	if err != nil {
 		return false
@@ -80,7 +81,7 @@ func reported(ctx context.Context, repo vcs.Repo, v View, file string) bool {
 	var b strings.Builder
 	writeEntry(&b, v)
 	want := b.String()
-	return sameEntry(rest, want)
+	return sameEntry(rest, want, compareReason)
 }
 
 func postReport(ctx context.Context, repo vcs.Repo, post, file string) (string, error) {
@@ -101,19 +102,48 @@ func postReport(ctx context.Context, repo vcs.Repo, post, file string) (string, 
 	return string(data), nil
 }
 
-func sameEntry(got, want string) bool {
-	gotLines := strings.Split(got, lineBreak)
-	wantLines := strings.Split(want, lineBreak)
+func sameEntry(got, want string, compareReason bool) bool {
+	gotLines, valid := stableEntry(got, compareReason)
+	if !valid {
+		return false
+	}
+	wantLines, valid := stableEntry(want, compareReason)
+	if !valid {
+		return false
+	}
 	if len(gotLines) != len(wantLines) {
 		return false
 	}
 	for i, line := range wantLines {
-		timed := strings.HasPrefix(line, timePrefix) && strings.HasPrefix(gotLines[i], timePrefix)
-		if line != gotLines[i] && !timed {
+		if line != gotLines[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// Изменяемые строки могут встречаться только по одному разу: иначе поддельный
+// отчёт мог бы добавить произвольные записи под видом полей проверки.
+func stableEntry(entry string, compareReason bool) ([]string, bool) {
+	lines := []string{}
+	times, outcomes, reasons := 0, 0, 0
+	for _, line := range strings.Split(entry, lineBreak) {
+		switch {
+		case strings.HasPrefix(line, timePrefix):
+			times++
+		case strings.HasPrefix(line, "- проверки fast: "):
+			outcomes++
+		case strings.HasPrefix(line, "- отклонение: "), strings.HasPrefix(line, "- причина: "):
+			reasons++
+			if compareReason {
+				_, reason, _ := strings.Cut(line, ": ")
+				lines = append(lines, "- причина: "+reason)
+			}
+		default:
+			lines = append(lines, line)
+		}
+	}
+	return lines, times == 1 && outcomes == 1 && reasons <= 1
 }
 
 func writeEntry(b *strings.Builder, v View) {
@@ -125,6 +155,18 @@ func writeEntry(b *strings.Builder, v View) {
 	b.WriteString(timePrefix + decided + lineBreak)
 	fmt.Fprintf(b, "- снапшоты: `%s` → `%s`\n", ShortHash(a.Pre), ShortHash(a.Post))
 	fmt.Fprintf(b, "- изменено файлов: %d\n", len(v.Files))
+	result := string(v.Checks.Fast)
+	if v.Checks.Fast == checks.StateUnchecked {
+		result = "не проверено"
+	}
+	fmt.Fprintf(b, "- проверки fast: %s\n", result)
+	if a.Reason != "" {
+		label := "причина"
+		if v.Checks.Fast != checks.StatePassed {
+			label = "отклонение"
+		}
+		fmt.Fprintf(b, "- %s: %s\n", label, oneLine(a.Reason))
+	}
 	if len(a.Findings) > 0 {
 		b.WriteString("- находки:\n")
 		for _, f := range a.Findings {

@@ -1,4 +1,4 @@
-GO ?= $(shell command -v go 2>/dev/null || command -v go1.27.0 2>/dev/null || echo go)
+GO ?= $(shell command -v go1.27.3 2>/dev/null || command -v go 2>/dev/null || echo go)
 BIN := bin/sdd
 PKG ?= ./...
 TESTFLAGS ?=

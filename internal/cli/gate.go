@@ -28,6 +28,7 @@ func newGateCmd() *cobra.Command {
 	var (
 		root   string
 		asJSON bool
+		reason string
 	)
 
 	cmd := &cobra.Command{
@@ -74,9 +75,14 @@ func newGateCmd() *cobra.Command {
 		Short: "Принять шаг: worktree как есть, запись в report.md",
 		Args:  cobra.ExactArgs(changeStepArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDecision(cmd, args, root, gate.StateAccepted, "")
+			if cmd.Flags().Changed("reason") &&
+				(strings.TrimSpace(reason) == "" || strings.ContainsAny(reason, "\r\n")) {
+				return exitf(CodeUsage, "причина должна быть непустой строкой")
+			}
+			return runDecisionReason(cmd, args, root, gate.StateAccepted, "", strings.TrimSpace(reason))
 		},
 	}
+	accept.Flags().StringVar(&reason, "reason", "", "причина принятия шага")
 	rollback := &cobra.Command{
 		Use:   "rollback <change> <step>",
 		Short: "Откатить шаг: worktree возвращается к pre",
@@ -91,12 +97,23 @@ func newGateCmd() *cobra.Command {
 }
 
 func runDecision(cmd *cobra.Command, args []string, root string, state gate.State, kind gate.Refine) error {
+	return runDecisionReason(cmd, args, root, state, kind, "")
+}
+
+func runDecisionReason(
+	cmd *cobra.Command,
+	args []string,
+	root string,
+	state gate.State,
+	kind gate.Refine,
+	reason string,
+) error {
 	ctx := cmd.Context()
 	ws, err := openGate(ctx, root, args)
 	if err != nil {
 		return err
 	}
-	view, err := ws.Decide(ctx, args[0], args[1], state, kind)
+	view, err := ws.DecideWithReason(ctx, args[0], args[1], state, kind, reason)
 	if err != nil {
 		return gateExit(err)
 	}

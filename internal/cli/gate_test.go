@@ -52,6 +52,55 @@ func TestStepCommandOutput(t *testing.T) {
 	assert.Contains(t, finished, "openspec/changes/demo/tasks.md:4: section-open — ")
 }
 
+func TestGateChecksAndReason(t *testing.T) {
+	root := gitProject(t, "## 1. Шаг\n\n- [ ] 1.1 задача\n")
+	pendingStep(t, root)
+	out, code := run(t, root, "gate", "show", "demo", "1", "--json")
+	require.Equal(t, CodeOK, code, out)
+	var doc struct {
+		Gates []struct {
+			Checks struct {
+				Fast string `json:"fast"`
+				Full string `json:"full"`
+			} `json:"checks"`
+			Reason any `json:"reason"`
+		} `json:"gates"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc))
+	require.Len(t, doc.Gates, 1)
+	assert.Equal(t, "unchecked", doc.Gates[0].Checks.Fast)
+	assert.Equal(t, "unchecked", doc.Gates[0].Checks.Full)
+	assert.Nil(t, doc.Gates[0].Reason)
+	_, code = run(t, root, "gate", "accept", "demo", "1")
+	assert.Equal(t, CodePreflight, code)
+	_, code = run(t, root, "gate", "accept", "demo", "1", "--reason", "")
+	assert.Equal(t, CodeUsage, code)
+	_, code = run(t, root, "gate", "accept", "demo", "1", "--reason", "обоснование")
+	require.Equal(t, CodeOK, code)
+	out, code = run(t, root, "gate", "show", "demo", "1", "--json")
+	require.Equal(t, CodeOK, code)
+	require.NoError(t, json.Unmarshal([]byte(out), &doc))
+	assert.Equal(t, "обоснование", doc.Gates[0].Reason)
+}
+
+func TestGateChecksBeforePost(t *testing.T) {
+	root := gitProject(t, "## 1. Шаг\n\n- [ ] 1.1 задача\n")
+	_, code := run(t, root, "step", "start", "demo", "1")
+	require.Equal(t, CodeOK, code)
+	out, code := run(t, root, "gate", "show", "demo", "1", "--json")
+	require.Equal(t, CodeOK, code, out)
+	var doc struct {
+		Gates []struct {
+			Checks json.RawMessage `json:"checks"`
+			Post   json.RawMessage `json:"post"`
+		} `json:"gates"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc))
+	require.Len(t, doc.Gates, 1)
+	assert.JSONEq(t, "null", string(doc.Gates[0].Checks))
+	assert.JSONEq(t, "null", string(doc.Gates[0].Post))
+}
+
 func TestGateExitCodes(t *testing.T) {
 	tasks := "## 1. Первый\n\n- [ ] 1.1 задача\n\n## 2. Второй\n\n- [ ] 2.1 задача\n"
 	cases := []struct {
@@ -124,7 +173,7 @@ func TestGateExitCodes(t *testing.T) {
 			name: "решение уже принято",
 			setup: func(t *testing.T, root string) {
 				pendingStep(t, root)
-				_, code := run(t, root, "gate", "accept", "demo", "1")
+				_, code := run(t, root, "gate", "accept", "demo", "1", "--reason", "проверка решения")
 				require.Equal(t, CodeOK, code)
 			},
 			args: []string{"gate", "rollback", "demo", "1"},
@@ -283,7 +332,7 @@ func TestGateListAndShow(t *testing.T) {
 	root := gitProject(t, tasks)
 	wt := filepath.Join(root, ".sdd", "wt", "demo")
 	pendingStep(t, root)
-	_, code := run(t, root, "gate", "accept", "demo", "1")
+	_, code := run(t, root, "gate", "accept", "demo", "1", "--reason", "проверка списка")
 	require.Equal(t, CodeOK, code)
 	_, code = run(t, root, "step", "start", "demo", "2")
 	require.Equal(t, CodeOK, code)
@@ -379,7 +428,7 @@ func TestStepAndGateEndToEnd(t *testing.T) {
 		map[string]string{"a.go": "package a\n\n// A документирована.\nfunc A() {}\n", tasksFile: marked},
 	)
 	mustRun(t, root, "step", "finish", "demo", "1")
-	mustRun(t, root, "gate", "accept", "demo", "1")
+	mustRun(t, root, "gate", "accept", "demo", "1", "--reason", "проверка сценария")
 
 	mustRun(t, root, "step", "start", "demo", "2")
 	vcstest.Write(t, wt, map[string]string{"b.go": "package a\n"})

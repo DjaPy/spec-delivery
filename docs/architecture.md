@@ -1,7 +1,7 @@
 # workflow-sdd — архитектура (C4)
 
 Диаграммы в нотации C4 на Mermaid. Первая часть — то, что есть в коде сейчас (вехи
-`core-model`, `lint` и `snapshots-gate`), вторая — целевая архитектура из
+`core-model`, `lint`, `snapshots-gate` и `checks`), вторая — целевая архитектура из
 [design.md](design.md).
 
 На целевых диаграммах серым показано то, чего ещё нет; в описании элемента указана веха,
@@ -24,7 +24,7 @@ C4Context
   Person(dev, "Разработчик", "Ведёт change'и через OpenSpec, проходит гейты")
   System_Ext(agent, "CLI-агент", "Claude Code, Codex, pi, omp")
 
-  System(sdd, "sdd", "Go-бинарь: status, lint, step, gate, version")
+  System(sdd, "sdd", "Go-бинарь: status, lint, check, step, gate, version")
 
   System_Ext(openspec, "OpenSpec CLI", "Создаёт и валидирует артефакты")
   SystemDb_Ext(repo, "Репозиторий", "openspec/changes/*: proposal.md, tasks.md, specs")
@@ -57,11 +57,12 @@ C4Component
 
   Person(user, "Человек, агент или скрипт")
 
-  Container_Boundary(bin, "sdd — Go 1.27, один бинарь") {
+  Container_Boundary(bin, "sdd — Go 1.27.3, один бинарь") {
     Component(main, "cmd/sdd", "fang", "Точка входа, коды выхода")
-    Component(cli, "internal/cli", "cobra", "status, lint, step, gate, version; выбор корня и change'ей")
+    Component(cli, "internal/cli", "cobra", "status, lint, check, step, gate, version; выбор корня и change'ей")
     Component(cliout, "internal/cliout", "lipgloss", "Текст и JSON со schema, очистка управляющих символов")
     Component(lint, "internal/lint", "Go", "Таблица правил формы артефактов")
+    Component(checks, "internal/checks", "Go", "Конфиг, запуск fast и full, итог по дереву")
     Component(gate, "internal/gate", "Go, YAML", "Попытки шага, гейт, решения, комментарии, report.md")
     Component(vcs, "internal/vcs", "git", "Worktree change'а, снапшоты в refs/sdd/*, откат к pre")
     Component(change, "internal/change", "Go", "Состояние change'а, режим из ## Mode")
@@ -72,7 +73,7 @@ C4Component
   }
 
   ContainerDb(fs, "openspec/changes", "Markdown", "proposal.md, tasks.md")
-  ContainerDb(state, ".sdd/", "YAML, игнорирует сам себя", "wt/<change>, gates/<change>/<step>")
+  ContainerDb(state, ".sdd/", "YAML, игнорирует сам себя", "wt/, gates/, runs/checks/<дерево>/<набор>.yaml")
   System_Ext(git, "git")
 
   Rel(user, main, "sdd …")
@@ -80,6 +81,9 @@ C4Component
   Rel(cli, project, "FindRoot, ChangeNames")
   Rel(cli, change, "Load")
   Rel(cli, lint, "Check")
+  Rel(cli, checks, "Load, Execute")
+  Rel(checks, vcs, "Tree")
+  Rel(gate, checks, "записи и итоги прогонов")
   Rel(cli, gate, "Open, ParseRefine, Start, Finish, Abort, Decide, Comment, List, Show")
   Rel(cli, cliout, "Status, Lint, Gate*, *JSON")
   Rel(cli, vcs, "типы ошибок → коды выхода")
@@ -169,7 +173,7 @@ C4Container
   System_Ext(git, "Git / origin", "worktree, refs/sdd/*")
 
   System_Boundary(wsdd, "workflow-sdd") {
-    Container(sdd, "sdd", "Go 1.27", "Есть: status, lint, step, gate. План: apply, chain, guard, serve, init")
+    Container(sdd, "sdd", "Go 1.27.3", "Есть: status, lint, step, gate. План: apply, chain, guard, serve, init")
     Container(jb, "Плагин JetBrains", "Kotlin", "Панель и нативный гейт; веха 10")
     Container(vsc, "Расширение VS Code", "TypeScript", "Панель и нативный гейт; веха 11")
     Container(skills, "Скиллы проработки", "Markdown, вшиты в бинарь", "Диалог grooming; вехи 7, 12")
