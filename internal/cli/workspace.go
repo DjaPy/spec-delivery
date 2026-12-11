@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/djapy/workflow-sdd/internal/project"
+	"github.com/djapy/spec-delivery/internal/project"
 )
 
 type workspace struct {

@@ -14,7 +14,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/djapy/workflow-sdd/internal/project"
+	"github.com/djapy/spec-delivery/internal/agents"
+	"github.com/djapy/spec-delivery/internal/project"
 )
 
 const (
@@ -50,9 +51,21 @@ type Check struct {
 	Timeout time.Duration
 }
 
+type Reviewer struct {
+	Agent agents.ID `yaml:"agent"`
+	Model string    `yaml:"model"`
+}
+
+type ReviewConfig struct {
+	Spec  Reviewer `yaml:"spec"`
+	Code  Reviewer `yaml:"code"`
+	Tests Reviewer `yaml:"tests"`
+}
+
 type Config struct {
-	Fast []Check
-	Full []Check
+	Fast   []Check
+	Full   []Check
+	Review ReviewConfig
 }
 
 func (c Config) Set(level Level) []Check {
@@ -67,6 +80,7 @@ type fileConfig struct {
 		Fast []fileCheck `yaml:"fast"`
 		Full []fileCheck `yaml:"full"`
 	} `yaml:"checks"`
+	Review ReviewConfig `yaml:"review"`
 }
 
 type fileCheck struct {
@@ -92,11 +106,16 @@ func Load(fsys fs.FS) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf(readErr, err)
 	}
+	cfg, err := Parse(data)
+	return cfg, err
+}
 
+// Parse проверяет настройки, уже прочитанные из дерева запуска.
+func Parse(data []byte) (Config, error) {
 	var file fileConfig
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	err = dec.Decode(&file)
+	err := dec.Decode(&file)
 	if errors.Is(err, io.EOF) {
 		return Config{}, nil
 	}
@@ -126,7 +145,7 @@ func Load(fsys fs.FS) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg := Config{Fast: fast, Full: full}
+	cfg := Config{Fast: fast, Full: full, Review: file.Review}
 	return cfg, nil
 }
 
@@ -139,6 +158,9 @@ func validateScalars(document *yaml.Node) error {
 	root, ok := raw.(map[string]any)
 	if !ok {
 		return corrupt("неверный тип конфига", nil)
+	}
+	if err := validateReview(root); err != nil {
+		return err
 	}
 	value, exists := root["checks"]
 	if !exists {
@@ -155,6 +177,50 @@ func validateScalars(document *yaml.Node) error {
 		}
 		if err := validateSetTypes(level, value); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateReview(root map[string]any) error {
+	value, exists := root["review"]
+	if !exists {
+		return nil
+	}
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return corrupt("review: неверный тип значения", nil)
+	}
+	for _, focus := range []string{"spec", "code", "tests"} {
+		raw, exists := fields[focus]
+		if !exists {
+			continue
+		}
+		setting, ok := raw.(map[string]any)
+		if !ok {
+			return corrupt("review."+focus+": нужны настройки исполнителя", nil)
+		}
+		if err := validateReviewer("review."+focus, setting); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateReviewer(where string, setting map[string]any) error {
+	if raw, exists := setting["agent"]; exists {
+		name, ok := raw.(string)
+		if !ok {
+			return corrupt(where+".agent: нужно имя исполнителя", nil)
+		}
+		if _, err := agents.ParseID(name); err != nil {
+			return corrupt(where+".agent: "+err.Error(), err)
+		}
+	}
+	if raw, exists := setting["model"]; exists {
+		name, ok := raw.(string)
+		if !ok || strings.TrimSpace(name) == "" || strings.ContainsFunc(name, unicode.IsControl) {
+			return corrupt(where+".model: нужно непустое имя модели", nil)
 		}
 	}
 	return nil

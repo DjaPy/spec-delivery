@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/change"
-	"github.com/djapy/workflow-sdd/internal/project"
+	"github.com/djapy/spec-delivery/internal/change"
+	"github.com/djapy/spec-delivery/internal/project"
 )
 
 // Находка описывается текстом строки, на которую должна указывать, а не её
@@ -420,7 +420,7 @@ func TestOnlyTaskLikeLinesAreKept(t *testing.T) {
 		"- [ ] 1.1 сделать\n| - [ ] в таблице |\nпросто текст\n"
 	fsys := changeFS(map[string]string{tasksPath: tasks})
 
-	f := loadTasks(fsys, changeName)
+	f := loadTasks(fileReader(fsys), changeName)
 
 	require.True(t, f.parsed())
 	assert.Len(t, f.boxes, 2, "в памяти только строки, похожие на задачу")

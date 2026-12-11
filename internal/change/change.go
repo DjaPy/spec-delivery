@@ -6,10 +6,10 @@ import (
 	"io/fs"
 	"strings"
 
-	"github.com/djapy/workflow-sdd/internal/mdscan"
-	"github.com/djapy/workflow-sdd/internal/model"
-	"github.com/djapy/workflow-sdd/internal/project"
-	taskMD "github.com/djapy/workflow-sdd/internal/tasksmd"
+	"github.com/djapy/spec-delivery/internal/mdscan"
+	"github.com/djapy/spec-delivery/internal/model"
+	"github.com/djapy/spec-delivery/internal/project"
+	taskMD "github.com/djapy/spec-delivery/internal/tasksmd"
 )
 
 const (

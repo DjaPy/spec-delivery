@@ -1,76 +1,128 @@
-# workflow-sdd
+# Spec Delivery
 
-Инструмент spec-driven разработки для CLI-агентов (Claude Code, Codex, pi, oh-my-pi).
-Бинарь `sdd` — источник правды о состоянии работы: он читает артефакты OpenSpec и
-отвечает, что сейчас есть. Полный замысел — в [docs/design.md](docs/design.md).
+Spec Delivery helps take an OpenSpec change from definition to verified results.
+`sdd` shows what is ready to work on, runs a step in a separate Git worktree, and
+saves snapshots and check results. A human decides whether to accept the result,
+send it back for revision, or roll it back.
 
-Сейчас реализованы четыре вехи: `core-model` — разбор `tasks.md`, готовность change'а и
-команда `status`; `lint` — проверка формы артефактов с указанием файла, строки и правила;
-`snapshots-gate` — шаг change'а в отдельном worktree со снапшотами до и после и гейт с
-решением accept, refine или rollback; `checks` — проверки проекта и их учёт в гейте и
-готовности.
+- [Features](#features) group changes and show their dependencies.
+- [Change execution](#running-a-change) works with Codex, pi, and oh-my-pi.
+  [Change chains](#change-chains) run multiple changes in order and save progress so you can resume.
+- The [DeepSeek Harness panel](#deepseek-harness-panel) shows the same project, runs, and gates.
 
-## Установка
+See the [architecture](docs/architecture.md) for the component layout,
+[design.md](docs/design.md) (in Russian) for design goals and milestones, and the
+[changelog](CHANGELOG.md) for user-visible changes.
 
-Нужен Go 1.27.3 или новее.
+## Installation
+
+The first prerelease, `v0.1.0-rc.1`, is being prepared and has not been published yet.
+Once released, binaries for macOS and Linux will be available on
+[GitHub Releases](https://github.com/djapy/spec-delivery/releases). Windows is not yet supported.
+
+To build from a local checkout, you need Go 1.27.3 or later:
+
+```sh
+make build             # bin/sdd
+./bin/sdd version
+```
+
+`make` looks for `go1.27.3` in `PATH` first, then `go`. To select a different version, use
+`make GO=/path/to/go build`. Put `sdd` on your `PATH` or invoke it by its absolute path.
+Steps and gates require Git 2.39 or later. Automated execution requires a configured
+agent; reading status does not.
+
+## Getting started
+
+In a project directory containing `openspec/`, run:
+
+```sh
+sdd status
+sdd lint --strict
+sdd feature status
+```
+
+`status` shows readiness and the reason for it; `lint` reports structural errors;
+`feature status` shows feature briefs and registries from `features/`, if present.
+These commands do not start an agent. To run a step and review its result, see
+[Running a change](#running-a-change).
+
+For coding agents, the optional [Spec Delivery CLI skill](skills/spec-delivery/SKILL.md)
+covers readiness, feature preparation, and when to stop for human acceptance.
+To enable it manually, add the `skills/spec-delivery` directory to your agent’s skill
+location. Installing `sdd` does not install the skill.
+
+## DeepSeek Harness panel
+
+The **Spec-driven development** (**Разработка по спецификациям**) plugin is installed
+separately from `sdd`. Its source and [documentation](plugins/dsh-panel/README.md)
+(in Russian) are in `plugins/dsh-panel`. A bundle for transfer is available in
+`my-harness`. The tested DSH version is `0.2.2-rc.5`. The plugin needs `sdd` with
+stdio protocol v1 on the `PATH` visible to the DSH process.
+
+Open a session at the root of an OpenSpec Git project. In the right-hand panel, choose
+**New tab → Spec-driven development** (**Новая вкладка → Разработка по спецификациям**).
+To run or accept changes, the OpenSpec root must match the Git root. The panel displays
+saved chains; use the CLI to start or resume them.
+
+## Development
+
+Checks do not modify tracked files. Binaries and coverage reports are written to
+ignored paths. See [AGENTS.md](AGENTS.md) for repository working rules.
 
 ```
-go install github.com/djapy/workflow-sdd/cmd/sdd@latest
-```
-
-Из исходников:
-
-```
-make build      # bin/sdd
-```
-
-`make` сначала ищет `go1.27.3` в PATH, затем `go`; другую версию можно задать через
-`make GO=/путь/к/go build`.
-
-## Разработка
-
-Все проверки только читают дерево и ничего в нём не правят. Файлы меняет одна цель —
-`make fmt`.
-
-```
-make test                 # тесты
-make test-coverage        # тесты с -race и покрытием
-make lint                 # go vet и golangci-lint: линтеры и форматтеры, без правок
-make lint-specs           # sdd lint --strict на артефактах этого репозитория
-make check-dependencies   # go mod verify, go mod tidy -diff, сборка
+make test                 # run tests
+make test-coverage        # run tests with -race and coverage
+make lint                 # go vet and golangci-lint: lint and check formatting without edits
+make lint-specs           # run sdd lint --strict on this repository's artifacts
+make check-dependencies   # go mod verify, go mod tidy -diff, and build
 make vuln                 # govulncheck
-make all-check            # всё перед релизом
-make fmt                  # отформатировать код: gofmt, goimports, golines
+make all-check            # run all checks before release
+make fmt                  # format code: gofmt, goimports, golines
 ```
 
-`golangci-lint` должен быть собран тем же Go, что и проект:
+Build `golangci-lint` with the same Go version as the project:
 
 ```
 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 ```
 
-CI запускает те же цели и тоже только проверяет: неотформатированный код или неприбранный
-`go.mod` — красная сборка, а не правка на лету.
+CI runs the same check targets without making changes. Unformatted code or an untidy
+`go.mod` fails the build rather than being fixed on the fly.
 
-## Команды
+## Commands
 
 ```
-sdd status [<change>] [--root <путь>] [--json]
-sdd lint   [<change>] [--root <путь>] [--json] [--strict]
-sdd check  fast|full [--root <путь>] [--json]
-sdd step   start|finish|abort <change> <step> [--root <путь>]
-sdd gate   list [<change>] | show <change> <step> [--json] [--root <путь>]
-sdd gate   comment <change> <step> <file>:<line> <текст>
-sdd gate   accept <change> <step> [--reason <текст>]
+sdd status [<change>] [--root <path>] [--json]
+sdd lint   [<change>] [--root <path>] [--json] [--strict]
+sdd check  fast|full [--root <path>] [--json]
+sdd step   start|finish|abort <change> <step> [--root <path>]
+sdd step   run <change> <step> --agent codex|pi|omp [--model <name>] [--timeout 30m] [--root <path>] [--json]
+sdd apply  <change> --agent codex|pi|omp [--model <name>] [--timeout 30m] [--root <path>] [--json]
+sdd run    show <id> [--root <path>] [--json]
+sdd guard  --interactive|--run --context <file>
+sdd gate   list [<change>] | show <change> <step> [--json] [--root <path>]
+sdd gate   comment <change> <step> <file>:<line> <text>
+sdd gate   accept <change> <step> [--reason <text>]
 sdd gate   rollback <change> <step>
 sdd gate   refine doc|code|both <change> <step>
+sdd feature status [<name>] [--root <path>] [--json]
+sdd feature guide feature|change
+sdd chain run <feature>/<chain>... --agent codex|pi|omp [--model <name>] [--timeout 30m] [--root <path>] [--json]
+sdd resume <id> [--root <path>] [--json]
+sdd chain accept <id> <change> [--root <path>] [--json]
+sdd chain rollback <id> <change> [--root <path>] [--json]
+sdd serve  --stdio [--root <path>]
+sdd watch  [--root <path>] [--json]
 sdd version [--json]
 ```
 
-`sdd status` находит корень проекта (ближайший предок с каталогом `openspec/`) и выводит
-активные change'и: готовность с причиной, режим реализации и счётчики задач. Счётчики
-работы агента и работы человека печатаются раздельно — общий счётчик смешал бы то, что
-ждёт агента, с тем, что ждёт человека.
+`sdd status` finds the project root (the nearest ancestor containing an `openspec/`
+directory) and lists active changes, showing their readiness and its reason,
+implementation mode, and task counts. It reports agent and human task counts separately
+so work waiting on an agent is not confused with work waiting on a person.
+
+Example (`sdd` output is in Russian):
 
 ```
 $ sdd status core-model
@@ -82,15 +134,215 @@ core-model  не готов: open-work — 6. Правки по ревью, Revi
     ...
 ```
 
-С `--json` выводится один документ с полем `schema` — это контракт для скриптов и
-будущих IDE-клиентов. Готовность едет как `true`, `false` или `null`, а рядом всегда
-есть `readyReason`, когда она не `true`. Поддерживаемые номера схем называет
-`sdd version --json`: `statusSchema` для `status`, `lintSchema` для `lint`, `gateSchema`
-для `gate` и `checkSchema` для `check`.
+With `--json`, the command emits a document with a `schema` field. The DeepSeek Harness
+protocol uses the same schemas. Readiness is `true`, `false`, or `null`; when it is not
+`true`, `readyReason` gives the reason. `sdd version --json` reports supported schema
+versions: `statusSchema` for `status`, `lintSchema` for `lint`, `gateSchema` for `gate`,
+`checkSchema` for `check`, `runSchema` for step and change execution, `featureSchema`
+for `feature status`, and `chainSchema` for chains.
 
-## Проверки проекта
+## Local `serve` protocol
 
-Команды проверок задаются в `sdd.yaml` в корне проекта:
+`sdd serve --stdio [--root <path>]` serves one project over JSON-RPC 2.0 on
+stdin/stdout, with no network port. Diagnostics go to stderr. Each frame consists
+of exactly one `Content-Length: <bytes>\r\n\r\n` header followed by UTF-8 JSON.
+The header and body limits are 4 KiB and 8 MiB, respectively. The server exits
+normally on clean EOF and returns code 14 for a truncated frame or stream error.
+A request has a string or numeric `id`. Its JSON representation must be no larger
+than 8 MiB minus 256 bytes so that even an error response fits. Named parameters
+are passed as an object; batches are not supported. Client notifications without
+an `id` do not trigger actions.
+
+The first request, before framing:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}
+```
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `initialize` | `protocol: 1` | `protocol`, `root`, `methods` |
+| `status` / `feature/status` | `[change]` / `[name]` | JSON from the corresponding command |
+| `gate/list` / `gate/show` | `[change]` / `change, step` | Gate JSON (`gates`) |
+| `run/show` | `id` | JSON for the run or chain |
+| `run/list` | `{}` or no parameters | `{schema: 1, runs: [{id, kind, phase, state}]}` ordered by `id`; `kind` is `step` or `chain` |
+| `step/run` | `change, step, agent, [model], [timeout]` | `{run, sddCode}` |
+| `apply` | `change, agent, [model], [timeout]` | `{run, sddCode}` |
+| `gate/comment` | `change, step, attempt, post, file, line, text` | JSON for the updated gate |
+| `gate/accept` | `change, step, attempt, post, [reason]` | JSON for the updated gate |
+| `gate/refine` | `change, step, attempt, post, kind` (`doc`, `code`, or `both`) | JSON for the updated gate |
+| `gate/rollback` | `change, step, attempt, post` | JSON for the updated gate |
+
+Square brackets mark optional fields. `timeout` is a duration string (for example,
+`30m`); `attempt` and `line` are positive integers. In a launch result, `run` is the
+`run show` document and `sddCode` is the outcome (for example, 16 when a gate is
+pending). If no run record has been written yet, the server returns an error.
+
+Invalid JSON, envelope, method, or parameters yield `-32700`, `-32600`, `-32601`,
+or `-32602`, respectively. An internal failure or an oversized response yields
+`-32603`. Application error `-32000` carries the CLI code in `error.data.sddCode`.
+If `feature/status` returns a partial overview, `error.data.partial` contains the
+same JSON the CLI would print. `error.data.kind` carries `gate-conflict` (`-32001`),
+`not-initialized` (`-32002`), or `busy` (`-32003`). Clients do not need to parse
+error text.
+
+After `initialize`, the client can read `status`, `feature/status`, `gate/list`,
+and `run/list`. In v1, `initialize` and `status` report the OpenSpec root, whereas
+gates are tied to the Git root. `run/list` does not report a root. The panel checks
+that the roots match before reading gates or runs, and before writing. If the roots
+differ, it shows only OpenSpec data. While one run is still in progress, `run/show`
+can read the saved phase; a second launch receives `busy`. Gate actions waiting for
+a lock do not block reads. The connection accepts up to two such actions at a time;
+additional ones receive `busy` without being queued. To change a gate, the client
+passes the `attempt` and `post` values shown to the user. On conflict, it reads the
+gate again rather than retrying the decision. On reconnect, the client calls
+`initialize` again and rereads the state: a lost response does not mean the action
+had no effect.
+
+The server and `sdd watch` monitor the same sources: artifacts, worktrees, gates,
+checks, and runs. Notifications are prompts to reread state, not a journal:
+`state/changed` with `{initial: false}`, `run/progress` with `{id, kind, phase, state}`,
+and `gate/pending` with `{change, step, attempt, post}`. In `sdd watch --json`, each
+event is a separate line of the form `{schema: 1, method, params}`. Only `watch`
+starts with `initial: true`.
+
+## Features
+
+Record the goal, intended users, and expected outcome in `features/mail-search/context.md`.
+List the OpenSpec changes in `features/mail-search/tasks.md` in the order you want them
+to appear in the overview.
+
+```markdown
+- [ ] mail-search-index - Build the search index deps: none
+- [ ] mail-search-ui - Add search by email subject deps: mail-search-index
+```
+
+```sh
+sdd feature status
+sdd feature status mail-search --json
+sdd feature guide feature
+sdd feature guide change
+```
+
+The overview shows the feature brief, dependencies, and document source for each
+change. Active documents are read from the associated worktree when one exists.
+After archival, the overview finds the documents and `report.md` in the OpenSpec
+archive. The report shows how many steps were accepted, identifies the last step,
+and gives its attempt number and acceptance time.
+
+`groomed: true` means the feature brief is complete, the documents for every registry
+entry pass strict SDD lint, and none have open questions. `false` means more work is
+needed. `null` comes with a reason, such as a dependency cycle or multiple matching
+archives. A human marks `[x]` in the registry. Whoever starts work on the feature is
+responsible for it as a whole.
+
+## Change chains
+
+The plan at `features/mail-search/chains/index-and-ui.md` uses changes from the
+registry at `features/mail-search/tasks.md`. The plan, registry, and documents for
+all links must be in the `Base` commit. To run the chain, each link must specify
+`autonomous` mode and `sdd.yaml` must define both fast and full checks.
+
+```markdown
+# Index and search
+
+Base: main
+Coordination: local
+Claim: free
+Block: none
+
+## Links
+
+- mail-search-index - Pass along the index description.
+- mail-search-ui - Verify subject search respects mailbox permissions.
+
+## Log
+```
+
+```sh
+sdd chain run mail-search/index-and-ui --agent pi
+sdd run show <id>
+sdd resume <id>
+sdd chain accept <id> mail-search-index
+sdd chain accept <id> mail-search-ui
+```
+
+SDD runs links in order in a single dedicated worktree and saves commits with the
+verified results. Each subsequent agent receives links to the reports of completed
+links. If execution stops, the run record captures the reason and the current link.
+After fixing the issue, `sdd resume` verifies the files and continues from the saved
+position. `sdd chain rollback <id> <change>` returns the chain to the beginning of
+the selected link. That link and all following links must run again. The decision
+history remains in the log.
+
+With `Coordination: origin`, SDD claims the run and publishes state transitions on a
+dedicated chain branch in `origin`. To run multiple independent chains, pass their
+addresses in one invocation. Each gets its own worktree.
+
+## Running a change
+
+```sh
+sdd apply demo --agent pi
+sdd gate show demo 1
+sdd gate accept demo 1
+sdd apply demo --agent pi
+```
+
+`apply` selects the first open agent section and stops at the next acceptance gate.
+After a human makes a decision, invoke it again. For revisions, the agent receives
+comments and check results from the previous attempt. Once the agent sections are
+closed and all started steps have been accepted, the command runs the full check
+suite on the final tree, including the written report. Human sections remain the
+responsibility of the person working on the change.
+
+`step run` runs a specific section. Fast checks may prompt one additional request to
+the agent to fix problems. The command returns a run ID. The phases and outcome are
+stored in `.sdd/runs/<id>.yaml` in the main tree.
+
+For Codex, add the following hook to your user `config.toml` and approve it through
+`/hooks`. Before starting Codex, `sdd` checks that the hook is enabled.
+
+```toml
+[[hooks.PreToolUse]]
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = 'if [ "${SDD_CODEX_RUN:-}" = 1 ]; then "$SDD_CODEX_BIN" guard "${SDD_CODEX_GUARD:---interactive}" --context "$SDD_CODEX_CONTEXT" --codex-hook || exit 2; fi'
+```
+
+For chains, use this hook instead of the older one with a fixed `--interactive`
+argument and approve it through `/hooks`.
+
+## Independent review
+
+`sdd step run demo review --agent codex` starts three separate review sessions on
+the same snapshot: requirements (`spec`), implementation (`code`), and testing
+(`tests`). `sdd apply` follows the same procedure when it reaches `Review`. To
+override the defaults, set agents and models in `sdd.yaml`.
+
+```yaml
+review:
+  spec:
+    agent: codex
+  code:
+    agent: pi
+  tests:
+    agent: omp
+```
+
+If `agent` is omitted, it is inherited from the command. Review tracks that use the
+same agent inherit the model from `--model`. After receiving three valid reviews,
+SDD appends the results to `review.md`, runs fast checks, and sends the result to
+acceptance (code 16). `sdd run show <id>` points to the separate review record at
+`.sdd/runs/<id>/review.yaml`. If any review fails, the exit code is 18; an interruption
+or timeout returns 19.
+
+During `Acceptance fixes`, SDD gives the agent the findings from the accepted report
+and reviews the corrected snapshot in all three sessions. `Re-run review on fixes`
+is checked after the review rerun succeeds.
+
+## Project checks
+
+Define check commands in `sdd.yaml` at the project root:
 
 ```yaml
 checks:
@@ -103,32 +355,35 @@ checks:
       timeout: 15m
 ```
 
-Имена проверок внутри набора уникальны, `run` исполняется через `sh -c` в корне
-проекта; таймаут по умолчанию — 10 минут. Пустой или отсутствующий набор считается
-ненастроенным. Запускайте только команды из доверенного `sdd.yaml`.
+Check names must be unique within a set. `run` is executed via `sh -c` at the project
+root. The default timeout is 10 minutes. An empty or missing set is considered
+unconfigured. Only run commands from a trusted `sdd.yaml`.
 
 ```
 sdd check fast
 sdd check full --json
 ```
 
-Прогон привязан к содержимому текущей рабочей копии, включая неотслеживаемые файлы,
-кроме игнорируемых. Если дерево изменилось во время проверки, результат `invalid`.
-Последний результат сохраняется в `.sdd/runs/checks/<дерево>/<набор>.yaml` основного
-дерева; прерванный прогон запись не заменяет. `--json` выдаёт документ схемы
-`checkSchema`, красный или недействительный прогон возвращает код 17.
+A check run is tied to the contents of the current worktree, including untracked
+files but excluding ignored files. If the tree changes during the check, the result
+is `invalid`. The latest result is saved to `.sdd/runs/checks/<tree>/<set>.yaml` in
+the main tree. An interrupted run does not replace that record. `--json` emits a
+document using `checkSchema`. A failed or invalid run returns code 17.
 
-После закрытия задач `status` требует зелёный `full` на текущем дереве. Причины
-`checks-missing`, `tree-unknown`, `checks-stale` и `checks-invalid` дают `null`:
-соответственно набор не настроен, дерево не определено, результата для него нет или
-прогон изменил дерево. `checks-failed` даёт `false`. Открытая работа имеет приоритет.
-Сначала примите шаги, затем запустите `sdd check full` и `sdd status`: accept меняет
-`report.md`, поэтому более ранний прогон может устареть.
+Once tasks are closed, `status` requires a passing `full` check on the current tree.
+The reasons `checks-missing`, `tree-unknown`, `checks-stale`, and `checks-invalid`
+produce `null`: respectively, the set is not configured, the tree could not be
+determined, there is no result for that tree, or the run changed the tree.
+`checks-failed` produces `false`. Open work takes precedence. Accept the steps first,
+then run `sdd check full` and `sdd status`: acceptance changes `report.md`, so an
+earlier check run may become stale.
 
-## Проверка формы
+## Artifact linting
 
-`sdd lint` отвечает на вопрос, который `status` оставляет без ответа: почему состояние
-change'а не выводится. Находка называет файл, строку, уровень, правило и причину.
+`sdd lint` answers a question that `status` leaves open: why the change's state
+cannot be determined. Each finding lists the file, line, severity, rule, and reason.
+
+Example (`sdd` output is in Russian):
 
 ```
 $ sdd lint demo
@@ -136,63 +391,70 @@ openspec/changes/demo/tasks.md: error review-missing — нет раздела #
 openspec/changes/demo/tasks.md:15: warning empty-section — раздел "Manual" без задач
 ```
 
-Уровень `error` означает, что форма сломана: ядро не выведет состояние или выведет
-неверное. Уровень `warning` — что артефакт читается, но часть его содержимого ядро не
-увидит (задача внутри таблицы, нестандартный маркер, пустой раздел). Код выхода 11
-даёт только `error`; `--strict` поднимает предупреждения до ошибок, не меняя правил.
+An `error` means the structure is broken: the core cannot determine the state or
+would determine it incorrectly. A `warning` means the artifact can be read, but the
+core will miss some of its contents (for example, a task inside a table, a
+nonstandard marker, or an empty section). Only `error` triggers exit code 11 by
+default. `--strict` promotes warnings to errors without changing the rules.
 
-| Правило | Уровень | Когда срабатывает |
+| Rule | Level | When it triggers |
 | --- | --- | --- |
-| `unreadable` | error | артефакт есть, но не читается: нет прав, путь уходит за корень, не обычный файл, файл больше 4 МБ, слишком длинная цепочка ссылок |
-| `tasks-missing`, `proposal-missing` | error | нет файла артефакта |
-| `unclosed-fence` | error | файл закончился внутри блока кода |
-| `unclosed-comment` | error | файл закончился внутри `<!--` |
-| `no-tasks` | error | в `tasks.md` нет ни одной задачи |
-| `unknown-section` | error | заголовок не из словаря разделов |
-| `duplicate-section` | error | заголовок повторяется |
-| `tasks-outside-section` | error | задача до первого заголовка `##` |
-| `impl-numbering` | error | номера разделов работ не идут `1..N` подряд |
-| `review-missing` | error | нет раздела `## Review` |
-| `fixes-missing-rerun` | error | в `## Acceptance fixes` последний пункт не `Re-run review on fixes` |
-| `mode-missing`, `mode-unrecognized` | error | режим не задан или задан не токеном |
-| `hidden-checkbox` | warning | задача внутри таблицы или HTML-блока, которую ядро не посчитало |
-| `nonstandard-checkbox` | warning | чужой маркер, отметка, которую ядро прочтёт иначе, или запись, которую ядро не посчитает |
-| `empty-section` | warning | раздел словаря без задач (когда в файле есть хотя бы одна) |
-| `section-order` | warning | порядок разделов агента не `impl` → `review` → `fixes` |
+| `unreadable` | error | An artifact exists but cannot be read: insufficient permissions, a path outside the root, something other than a regular file, a file larger than 4 MB, or a chain of symlinks that is too long |
+| `tasks-missing`, `proposal-missing` | error | The artifact file is missing |
+| `unclosed-fence` | error | The file ends inside a code block |
+| `unclosed-comment` | error | The file ends inside an `<!--` comment |
+| `no-tasks` | error | There are no tasks in `tasks.md` |
+| `unknown-section` | error | The heading is not in the allowed list |
+| `duplicate-section` | error | The heading is repeated |
+| `tasks-outside-section` | error | A task appears before the first `##` heading |
+| `impl-numbering` | error | The numbered implementation sections do not run consecutively from `1..N` |
+| `review-missing` | error | The `## Review` section is missing |
+| `fixes-missing-rerun` | error | The last item in `## Acceptance fixes` is not `Re-run review on fixes` |
+| `mode-missing`, `mode-unrecognized` | error | The mode is missing or does not use a recognized token |
+| `hidden-checkbox` | warning | The core did not count a task inside a table or HTML block |
+| `nonstandard-checkbox` | warning | An unsupported marker, a check mark the core interprets differently, or an entry the core does not count |
+| `empty-section` | warning | An allowed section has no tasks, but the file has at least one |
+| `section-order` | warning | The agent sections are not in `impl` → `review` → `fixes` order |
 
-Содержимое блоков кода и HTML-комментариев не проверяется и не считается: пример в
-`tasks.md` и закомментированный кусок шаблона — часть текста, а не задачи и не разделы.
-Блок комментария открывает `<!--` в начале строки, и длится он до строки с `-->`
-(включая ту же, как у `<!-->`). Закрытый `<!-- … -->` посреди строки вырезается из текста:
-`## Review <!-- три фокуса -->` — это раздел Review, а `- [ ] 1.1 задача <!-- заметка -->` —
-задача `1.1 задача`. Разбор построчный и грубее CommonMark: вложенность в списки и
-HTML-блоки он не учитывает.
+The contents of code blocks and HTML comments are neither checked nor counted. An
+example in `tasks.md` or a commented-out template is text, not tasks or sections.
+A comment block starts with `<!--` at the beginning of a line and runs through the
+line containing `-->` (which may be the same line, as with `<!-->`). A closed
+`<!-- … -->` comment in the middle of a line is removed from the text: `## Review <!-- three tracks -->`
+is the Review section, and `- [ ] 1.1 task <!-- note -->` is the task `1.1 task`.
+Parsing is line-based and less precise than CommonMark: it does not account for
+nesting in lists or HTML blocks.
 
-Нечитаемый артефакт не обрывает прогон: он становится находкой `unreadable`, остальные
-change'и проверяются. Если такая находка есть, код выхода 13 (`READ_ERROR`), даже когда
-рядом есть и другие ошибки формы, дающие 11.
+An unreadable artifact does not stop the run. It becomes an `unreadable` finding,
+and the other changes are checked. If any such finding exists, the exit code is 13
+(`READ_ERROR`), even if there are also structural errors that would return 11.
 
-С `--json` выводится один документ со своей схемой (`schema`, `root`, `findings`); у
-каждой находки поля `change`, `file`, `line`, `level`, `rule`, `message`. Нет находок —
-пустой массив. Код выхода от формата не зависит.
+With `--json`, the command emits one document with its own schema (`schema`, `root`,
+`findings`). Each finding has `change`, `file`, `line`, `level`, `rule`, and `message`
+fields. When there are no findings, the array is empty. The exit code is independent
+of the output format.
 
-Проверка только читает артефакты и ничего в них не правит; автопочинки нет. В сборке она
-идёт отдельной целью `make lint-specs`.
+Lint only reads artifacts; it does not modify them or offer automatic fixes. The
+build provides a separate `make lint-specs` target.
 
-## Шаги и гейты
+## Steps and gates
 
-Шаг — это раздел агента в `tasks.md`: номер `N` для `## N. <имя>`, `review` для
-`## Review`, `fixes` для `## Acceptance fixes`. Работа шага идёт не в основном дереве, а в
-worktree change'а `.sdd/wt/<change>` на ветке `change/<change>`; ветку `sdd` создаёт от
-`HEAD` при первом шаге, поэтому change должен быть закоммичен. Сам `sdd` не коммитит:
-работа копится в worktree, ветку вливает человек.
+A step is an agent section in `tasks.md`: use the number `N` for `## N. <name>`,
+`review` for `## Review`, and `fixes` for `## Acceptance fixes`. Work happens in the
+change's worktree `.sdd/wt/<change>` on the `change/<change>` branch, not in the main
+tree. `sdd` creates the branch from `HEAD` at the first step, so change documents must
+already be committed. A normal step does not make a commit on the change branch:
+a human commits and merges the result. Snapshots are written to hidden Git refs.
+Chain execution saves its own commits; it is a separate mode.
+
+Example session (`sdd` output is in Russian):
 
 ```
 $ sdd step start demo 1
 demo шаг 1  попытка 1
   worktree: .sdd/wt/demo
 
-… работа в .sdd/wt/demo: человеком или любым агентом …
+… work in .sdd/wt/demo, by a human or any agent …
 
 $ sdd step finish demo 1
 demo шаг 1  pending, изменено файлов: 1
@@ -209,110 +471,131 @@ demo шаг 1 — 1. Комментарий в README
   diff: git diff 0612dcfc3d271189fab77064332ff22d132183d5 67af3ec93679501f14d96ec350142b37482f9aa9
 ```
 
-В строке `diff:` хеши полные: команду можно скопировать и выполнить как есть.
+The `diff:` line contains full hashes, so you can copy and run the command as-is.
 
-`step start` снимает pre-снапшот, `step finish` — post-снапшот и ставит гейт. Снапшот —
-коммит в скрытом ref `refs/sdd/<change>/<step>/<попытка>/{pre,post}`: он включает
-неотслеживаемые файлы, не двигает ветку и не трогает индекс. Шаг без изменений или с одними
-отметками чекбоксов гейта не получает. Находки гейта (`section-open` — в разделе шага
-остались открытые задачи, `outside-section` — отмечены задачи чужого раздела) решение не
-блокируют, их видит человек.
+`step start` takes a pre-snapshot; `step finish` takes a post-snapshot and opens a
+gate. A snapshot is a commit in the hidden ref `refs/sdd/<change>/<step>/<attempt>/{pre,post}`.
+It includes untracked files without moving the branch or touching the index. A step
+with no changes or only checkbox changes does not get a gate. Gate findings are
+shown to the human but do not block a decision: `section-open` means the step's
+section still has open tasks; `outside-section` means tasks in another section were
+checked off.
 
-Решения по гейту:
+Gate decisions:
 
-- `sdd gate accept` — worktree остаётся как есть, в `openspec/changes/<change>/report.md`
-  дописывается запись о шаге (отчёт только растёт, чекбоксов в нём нет). Нужен зелёный
-  `sdd check fast` в worktree на дереве post; иначе требуется `--reason <текст>`, и
-  причина записывается как отклонение;
-- `sdd gate rollback` — worktree возвращается к pre-снапшоту;
-- `sdd gate refine doc|code|both` — то же, что rollback, но вид правки и комментарии
-  попытки переходят в следующую попытку шага: её `step start` их покажет с пометкой
-  «из попытки N».
+- `sdd gate accept` leaves the worktree as-is and appends a step entry to
+  `openspec/changes/<change>/report.md` (the report is append-only and contains no
+  checkboxes). A passing `sdd check fast` in the worktree on the post-snapshot tree
+  is required. Otherwise, supply `--reason <text>`; the reason is recorded as a deviation.
+- `sdd gate rollback` restores the worktree to the pre-snapshot.
+- `sdd gate refine doc|code|both` works like rollback, but carries the revision type
+  and the attempt's comments into the next attempt. Its `step start` output shows
+  them as coming from attempt N.
 
-Попытку, которая ещё идёт, отменяет `sdd step abort <change> <step>`: сделанное остаётся в
-post-снапшоте, worktree возвращается к pre. Если каталога worktree уже нет (удалён, `git
-worktree prune` или `remove`), `step abort` просто закрывает попытку — и идущую, и гейт,
-который ждёт решения. Если репозиторий перенесли и каталог на месте, `step abort`
-отказывает и советует `git worktree repair <путь>`. Откат удаляет только файлы, созданные шагом, и восстанавливает
-изменённые и удалённые; игнорируемые файлы (`.venv/`, сборка, `.env`) он не трогает. Откат
-отказывается работать (код 15) и ничего не меняет, если шаг менял какой-либо `.gitignore`
-(в том числе создал правило, которое прячет само себя, — гейт показывает его находкой
-`hidden-ignore`) или иначе раскрыл прежнее игнорируемое (удалил `.venv/.gitignore`, правил
-`.git/info/exclude`), если путь для восстановления занят файлом, которого снапшоты не
-видят, — тогда worktree возвращают руками, — если шаг затронул подмодуль или создал
-вложенный репозиторий.
+Use `sdd step abort <change> <step>` to cancel an attempt that is still running.
+Completed work is kept in the post-snapshot, and the worktree returns to the
+pre-snapshot. If the worktree directory is already gone (deleted, removed with
+`git worktree prune`, or with `git worktree remove`), `step abort` simply closes the
+running attempt or the gate awaiting a decision. If the repository was moved but
+the worktree directory still exists, `step abort` refuses and suggests
+`git worktree repair <path>`. Rollback removes only files created by the step and
+restores modified and deleted files. It does not touch ignored files (`.venv/`, build
+outputs, `.env`). Rollback refuses to proceed (code 15) and changes nothing if any
+of the following conditions apply:
 
-Решения принимаются только по тому, что показал гейт: `accept` — когда worktree совпадает с
-post-снапшотом, `rollback` и `refine` — когда он совпадает с post или уже с pre. Если после
-`step finish` что-то изменилось, повторный `step finish` снимет новый post. Коммит в ветку
-change'а или смена ветки в worktree во время шага — тоже отказ: откат вернул бы файлы, но
-не коммит; сообщение подсказывает `git switch change/<change>`, затем `git reset --soft`. Решение повторяемо: если прошлый
-вызов упал, не сохранив его, повтор доведёт дело, не дописав вторую запись в отчёт.
+- The step changed any `.gitignore`, including by creating a rule that hides the
+  file itself; the gate reports it as `hidden-ignore`.
+- The step exposed previously ignored files by another means, such as deleting
+  `.venv/.gitignore` or editing `.git/info/exclude`.
+- A path to restore is occupied by a file the snapshots cannot see. Restore the
+  worktree manually in this case.
+- The step touched a submodule or created a nested repository.
 
-Снапшот видит файлы так, как их видит `git add`: при атрибутах `eol` или `text=auto`
-смена одних концов строк не видна гейту, а откат пишет файл с концами строк по атрибутам;
-с фильтром `clean` сравнивается его вывод. Байт в байт откат точен для файлов без таких
-атрибутов. Комментарий `sdd gate comment demo 1 README.md:12 текст`
-привязывается к строке файла из post-снапшота. `sdd gate list` и `sdd gate show` с `--json`
-выдают документ со своей схемой (`schema`, `root`, `gates`).
+Decisions apply only to the state shown by the gate. `accept` requires the worktree
+to match the post-snapshot; `rollback` and `refine` allow it to match either the
+post-snapshot or the pre-snapshot. If something changed after `step finish`, running
+it again takes a new post-snapshot. Committing to the change branch or switching
+branches in the worktree during a step also causes the command to refuse: rollback
+would restore files but not undo the commit. The message suggests
+`git switch change/<change>` followed by `git reset --soft`. Decisions can be retried:
+if the previous call failed before saving the decision, a retry completes it without
+appending a duplicate entry to the report.
 
-Состояние лежит в `.sdd/` основного дерева: `gates/<change>/<step>/gate.yaml` и
-`comments.yaml` — файлы, которые можно читать и править; испорченный файл (не хеш на месте
-хеша, неизвестное состояние) не используется, код 13. Хеши снапшотов в `gate.yaml` — копия:
-`sdd` берёт их из `refs/sdd/<change>/<step>/<попытка>/{pre,post}`. Каталог игнорирует сам себя, в
-`.gitignore` проекта его добавлять не нужно; ссылка вместо `.sdd` или `.sdd/` в коммите —
-код 15. Команды работают и из worktree, и в монорепо, где `openspec/` лежит в подкаталоге.
-Хуки git и `core.fsmonitor` при вызовах `sdd` не запускаются, `GIT_DIR` и подобные
-переменные окружения не учитываются, а `core.excludesFile` и `core.attributesFile` берутся из
-вашего глобального конфига, а не из `.git/config` репозитория. Нужен `git` 2.39 или новее; без него `step` и `gate`
-отвечают кодом 15, остальные команды работают.
+A snapshot sees files the way `git add` does. With `eol` or `text=auto` attributes,
+line-ending-only changes are not visible to the gate, and rollback writes line endings
+according to the attributes. With a `clean` filter, the filter's output is compared.
+Rollback is byte-for-byte exact for files without these attributes. A comment such as
+`sdd gate comment demo 1 README.md:12 "Clarify this sentence"` is attached to a line in
+the file from the post-snapshot. `sdd gate list` and `sdd gate show` with `--json` emit
+a document with their own schema (`schema`, `root`, `gates`).
 
-## Разделы tasks.md
+State is stored in `.sdd/` in the main tree. `gates/<change>/<step>/gate.yaml` and
+`comments.yaml` can be read and edited. A corrupt file (for example, an invalid hash or
+an unknown state) is not used, and the command returns code 13. The snapshot hashes in
+`gate.yaml` are copies: `sdd` reads them from `refs/sdd/<change>/<step>/<attempt>/{pre,post}`.
+The directory ignores itself; do not add it to the project's `.gitignore`. A symlink
+in place of `.sdd` or a committed `.sdd/` returns code 15. The commands work from a
+worktree and in monorepos where `openspec/` is in a subdirectory. Git hooks and
+`core.fsmonitor` do not run when invoked by `sdd`, and environment variables such as
+`GIT_DIR` are ignored. `core.excludesFile` and `core.attributesFile` are read from
+your global config, not from the repository's `.git/config`. Git 2.39 or later is
+required for `step` and `gate`; without it, those commands return code 15 and other
+commands still work.
 
-Принадлежность раздела определяется его заголовком; словарь закрыт.
+## `tasks.md` sections
 
-| Заголовок | kind | Кто исполняет | Входит в готовность |
+The heading determines who owns the section. Only the following headings are allowed:
+
+| Heading | kind | Who does the work | Counts toward readiness |
 | --- | --- | --- | --- |
-| `## <N>. <имя>` | `impl` | агент | да |
-| `## Review` | `review` | агент | да |
-| `## Acceptance fixes` | `fixes` | агент | да |
-| `## Acceptance` | `acceptance` | человек | нет |
-| `## Open questions` | `questions` | человек решает | нет |
-| `## Manual` | `manual` | человек делает | нет |
+| `## <N>. <name>` | `impl` | Agent | Yes |
+| `## Review` | `review` | Agent | Yes |
+| `## Acceptance fixes` | `fixes` | Agent | Yes |
+| `## Acceptance` | `acceptance` | Human | No |
+| `## Open questions` | `questions` | Human decides | No |
+| `## Manual` | `manual` | Human performs | No |
 
-Незнакомый заголовок с открытыми задачами делает готовность **невыводимой** (`null`), а не
-отрицательной: неверный вердикт дороже честного «не берусь судить».
+An unrecognized heading with open tasks makes readiness **indeterminate** (`null`),
+not `false`. It is better to report uncertainty than to give a wrong verdict.
 
-Режим реализации читается из раздела `## Mode` файла `proposal.md`: первое слово —
-`autonomous` или `interactive`, остальное считается пояснением.
+The implementation mode is read from `## Mode` in `proposal.md`: the first word is
+`autonomous` or `interactive`, and the rest is treated as explanation.
 
-## Коды выхода
+## Exit codes
 
-| Код | Значение |
+| Code | Meaning |
 | --- | --- |
-| 0 | успех (в том числе когда change не готов) |
-| 1 | ошибка вызова: неизвестная команда, флаг или неверный аргумент |
-| 10 | не найден каталог `openspec/` |
-| 11 | `sdd lint` нашёл хотя бы одну находку уровня `error` |
-| 12 | change с таким именем не найден, шага нет в `tasks.md` или у шага ещё нет попыток |
-| 13 | артефакт или файл состояния гейта есть, но не читается или испорчен |
-| 14 | сбой окружения: рабочий каталог недоступен, вывод не пишется или `git` завершился ошибкой |
-| 15 | предусловие команды не выполнено, команда ничего не изменила, причина названа в сообщении: например, нет `git`, шаг уже идёт, worktree разошёлся со снапшотом |
-| 16 | у change'а есть нерешённый гейт |
-| 17 | `CHECKS`: проверки завершились с ошибкой или прогон недействителен |
+| 0 | Success, including when a change is not ready |
+| 1 | Invocation error: unknown command or flag, or invalid argument |
+| 10 | The `openspec/` directory was not found |
+| 11 | `sdd lint` found at least one `error`-level finding |
+| 12 | The change, feature, chain, link, or run record was not found, or the step has no attempts yet |
+| 13 | An artifact or gate state file exists but cannot be read or is corrupt |
+| 14 | Environment failure: the working directory is unavailable, output cannot be written, or `git` failed |
+| 15 | A command precondition was not met. The command changed nothing and names the reason, such as missing `git`, a step already in progress, or a worktree that differs from the snapshot |
+| 16 | The result of a step or completed chain is awaiting a human decision |
+| 17 | `CHECKS`: Checks failed or the run is invalid |
+| 18 | `RUN_FAILED`: The agent failed or the attempt produced no usable result |
+| 19 | `INTERRUPTED`: Execution timed out or was interrupted by a signal |
+| 20 | `CLAIM_LOST`: Another run holds the chain claim, or this run lost it |
+| 21 | `CHAIN_BLOCKED`: The chain stopped and its reason was saved |
 
-## Лицензия
+With exit code 18 or 19, substantive changes may still be awaiting acceptance.
+Check `gatePending` in the run record.
 
-Copyright (C) 2026 sergey <djapy@yandex.ru>. Двойное лицензирование.
+## License
 
-- **AGPL-3.0-or-later** — см. [LICENSE](LICENSE). Подходит для личного использования,
-  обучения, исследований и любых проектов, готовых распространять свои изменения на тех же
-  условиях. Условие AGPL про сетевое использование означает: если вы даёте доступ к
-  изменённой версии по сети, исходный код этой версии нужно открыть пользователям.
-- **Коммерческая лицензия** — для случаев, когда условия AGPL не подходят: закрытые
-  интеграции, проприетарные производные, SaaS без раскрытия исходного кода. Пишите на
-  djapy@yandex.ru.
+Copyright (C) 2026 sergey <djapy@yandex.ru>. Dual licensed.
 
-Вклады принимаются при условии, что вы соглашаетесь на двойное лицензирование своего
-вклада: без этого коммерческую лицензию невозможно выдавать. Подробности — в
-[CONTRIBUTING.md](CONTRIBUTING.md).
+- **AGPL-3.0-or-later** — see [LICENSE](LICENSE). Suitable for personal use,
+  teaching, research, and any project willing to distribute its changes under the
+  same terms. The AGPL network-use provision means that if you give users access
+  to a modified version over a network, you must make that version's source code
+  available to them.
+- **Commercial license** — for uses where the AGPL terms are not suitable, such
+  as closed-source integrations, proprietary derivatives, or SaaS without source
+  disclosure. Contact djapy@yandex.ru.
+
+Contributions are accepted on the condition that you agree to dual-license your
+contribution; without that agreement, a commercial license cannot be offered. See
+[CONTRIBUTING.md](CONTRIBUTING.md) (in Russian) for details.

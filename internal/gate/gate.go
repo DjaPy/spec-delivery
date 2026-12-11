@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/djapy/workflow-sdd/internal/change"
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/change"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 const (
@@ -265,6 +265,7 @@ type Workspace struct {
 	state  string
 	prefix string
 	now    func() time.Time
+	chain  *chainScope
 }
 
 func Open(ctx context.Context, dir string) (Workspace, error) {
@@ -396,6 +397,9 @@ func (w Workspace) checkState(ctx context.Context) error {
 }
 
 func (w Workspace) worktreePath(name string) string {
+	if w.chain != nil {
+		return filepath.Join(w.chain.commonState, worktreeDir, ".chain-"+w.chain.key)
+	}
 	return filepath.Join(w.state, worktreeDir, name)
 }
 
@@ -417,10 +421,10 @@ func stepDir(name, step string) string {
 	return filepath.Join(gatesDir, name, step)
 }
 
-func snapshotRef(name, step string, attempt int, kind string) string {
+func (w Workspace) snapshotRef(name, step string, attempt int, kind string) string {
 	number := strconv.Itoa(attempt)
 	parts := strings.Join([]string{name, step, number, kind}, slash)
-	return refPrefix + parts
+	return w.snapshotPrefix() + parts
 }
 
 func snapshotMessage(name, step string, attempt int, kind string) string {
@@ -489,13 +493,19 @@ func (w Workspace) worktreeRepo(ctx context.Context, name string) (vcs.Repo, err
 	return repo, nil
 }
 
-func checkHead(ctx context.Context, repo vcs.Repo, name string, a Attempt) error {
+func (w Workspace) checkHead(ctx context.Context, repo vcs.Repo, name string, a Attempt) error {
 	branch := vcs.BranchRef(name)
+	if w.chain != nil {
+		branch = vcs.ChainBranch(w.chain.key)
+	}
 	moved, err := repo.HeadMoved(ctx, a.Pre, branch)
 	if err != nil {
 		return fmt.Errorf("сверить HEAD worktree с pre: %w", err)
 	}
 	if moved {
+		if w.chain != nil {
+			return vcs.ErrHeadMovedByChain
+		}
 		return fmt.Errorf("%w; верните ветку, не трогая файлы: git switch %s, затем git reset --soft %s^",
 			ErrHeadMoved, vcs.Branch(name), a.Pre)
 	}

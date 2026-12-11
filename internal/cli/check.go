@@ -5,11 +5,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/cliout"
-	"github.com/djapy/workflow-sdd/internal/gate"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/gate"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 func newCheckCmd() *cobra.Command {

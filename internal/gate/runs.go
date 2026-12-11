@@ -9,9 +9,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 const (
@@ -31,6 +31,9 @@ func runFile(tree string, level checks.Level) string {
 
 // Запись того же дерева и набора заменяется: судят только по последнему прогону.
 func (w Workspace) SaveRun(run checks.Run) error {
+	if w.chain != nil {
+		w.state = w.chain.commonState
+	}
 	if !vcs.ValidHash(run.Tree) {
 		return fmt.Errorf(badTreeErr, run.Tree)
 	}
@@ -45,39 +48,53 @@ func (w Workspace) SaveRun(run checks.Run) error {
 // Запись, которая называет другое дерево или набор, чем её место, испорчена:
 // иначе подложенный файл выдал бы себя за прогон чужого дерева.
 func (w Workspace) Outcome(tree string, level checks.Level) (checks.State, error) {
-	if !vcs.ValidHash(tree) {
-		return "", fmt.Errorf(badTreeErr, tree)
-	}
-	root, err := w.openState()
+	run, err := w.ReadChecks(tree, level)
 	if err != nil {
 		return "", err
 	}
-	if root == nil {
+	if run.State == "" {
 		return checks.StateUnchecked, nil
+	}
+	return run.State, nil
+}
+
+func (w Workspace) ReadChecks(tree string, level checks.Level) (checks.Run, error) {
+	if w.chain != nil {
+		w.state = w.chain.commonState
+	}
+	if !vcs.ValidHash(tree) {
+		return checks.Run{}, fmt.Errorf(badTreeErr, tree)
+	}
+	root, err := w.openState()
+	if err != nil {
+		return checks.Run{}, err
+	}
+	if root == nil {
+		return checks.Run{}, nil
 	}
 	defer root.Close()
 
 	file := runFile(tree, level)
 	data, err := project.ReadFile(root.FS(), filepath.ToSlash(file))
 	if errors.Is(err, fs.ErrNotExist) {
-		return checks.StateUnchecked, nil
+		return checks.Run{}, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf(stateDirErr, w.state, err)
+		return checks.Run{}, fmt.Errorf(stateDirErr, w.state, err)
 	}
 	var run checks.Run
 	if err := yaml.Unmarshal(data, &run); err != nil {
-		return "", w.corruptRun(file, "не разбирается как YAML")
+		return checks.Run{}, w.corruptRun(file, "не разбирается как YAML")
 	}
 	switch {
 	case run.Tree != tree || run.Level != level:
-		return "", w.corruptRun(file, "дерево или набор записи не совпадают с её местом")
+		return checks.Run{}, w.corruptRun(file, "дерево или набор записи не совпадают с её местом")
 	case !slices.Contains(recordedStates, run.State):
-		return "", w.corruptRun(file, fmt.Sprintf("неизвестный итог %q", run.State))
+		return checks.Run{}, w.corruptRun(file, fmt.Sprintf("неизвестный итог %q", run.State))
 	case !validRun(run):
-		return "", w.corruptRun(file, "поля или итог прогона противоречивы")
+		return checks.Run{}, w.corruptRun(file, "поля или итог прогона противоречивы")
 	}
-	return run.State, nil
+	return run, nil
 }
 
 func validRun(run checks.Run) bool {

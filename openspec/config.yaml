@@ -5,9 +5,9 @@ context: |
   (Claude Code, Codex, pi, oh-my-pi). Full design: docs/design.md (source of truth for
   architecture decisions; milestones in section 9).
   Tech: single Go binary `sdd` (Go 1.27.3, stdlib-first). Service-shaped code uses
-  github.com/DjaPy/gokit-services (core/entrypoint, core/service, workerpool, periodic —
-  stdlib-only packages); tests use testify. IDE clients later
-  (JetBrains/Kotlin, VS Code/TS) as thin JSON-RPC clients over `sdd serve --stdio`.
+  github.com/DjaPy/gokit-services (pkg/core/entrypoint, pkg/core/service,
+  pkg/workerpool, pkg/periodic — stdlib-only packages); tests use testify.
+  The DeepSeek Harness panel is the first thin JSON-RPC client of `sdd serve --stdio`.
   Builds on OpenSpec format (openspec/) and wraps opsx:* commands; never changes the format.
   Machine-readable tokens (section headings, statuses) are English; prose is in the user's
   language (artifacts in this repo are written in Russian).

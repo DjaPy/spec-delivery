@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
+	"github.com/djapy/spec-delivery/internal/checks"
 )
 
 func TestCheckInvalidOutput(t *testing.T) {

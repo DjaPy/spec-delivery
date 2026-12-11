@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/vcs"
-	"github.com/djapy/workflow-sdd/internal/vcs/vcstest"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
 func newRepo(t *testing.T) (repo vcs.Repo, dir string) {

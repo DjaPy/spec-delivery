@@ -74,10 +74,7 @@ type Untracked struct {
 
 func (r Repo) Tree(ctx context.Context) (string, error) {
 	var tree string
-	err := r.withIndex(ctx, func(env []string) error {
-		if _, err := r.output(ctx, env, cmdReadTree, headRev); err != nil {
-			return err
-		}
+	err := r.withHeadIndex(ctx, func(env []string) error {
 		_, err := r.output(ctx, env, cmdAdd, flagAll)
 		gitErr, ok := errors.AsType[Error](err)
 		if ok && strings.Contains(gitErr.Stderr, noCommitYet) {
@@ -107,23 +104,18 @@ func (r Repo) Snapshot(ctx context.Context, ref, message string) (string, error)
 		return empty, err
 	}
 	commit := strings.TrimSpace(string(out))
-	if _, err := r.output(ctx, nil, cmdUpdateRef, ref, commit); err != nil {
+	if _, err := r.output(ctx, nil, CmdUpdateRef, ref, commit); err != nil {
 		return empty, err
 	}
 	return commit, nil
 }
 
 func (r Repo) HeadMoved(ctx context.Context, snapshot, branch string) (bool, error) {
-	out, err := r.output(ctx, nil, cmdSymbolicRef, flagQuiet, headRev)
-	gitErr, ok := errors.AsType[Error](err)
-	if ok && gitErr.Stderr == empty {
-		return true, nil
-	}
+	onBranch, err := r.OnBranch(ctx, branch)
 	if err != nil {
 		return false, err
 	}
-	current := strings.TrimSpace(string(out))
-	if current != branch {
+	if !onBranch {
 		return true, nil
 	}
 	head, err := r.resolve(ctx, headRev)
@@ -144,7 +136,7 @@ func (r Repo) Untracked(ctx context.Context, rev string) (Untracked, error) {
 		if _, err := r.output(ctx, env, cmdReadTree, flagEndOfOptions, rev); err != nil {
 			return err
 		}
-		others, err := r.output(ctx, env, cmdLsFiles, flagZ, flagOthers, flagDirectory, flagExcludeStd)
+		others, err := r.output(ctx, env, CmdLsFiles, flagZ, flagOthers, flagDirectory, flagExcludeStd)
 		if err != nil {
 			return err
 		}
@@ -159,7 +151,7 @@ func (r Repo) Untracked(ctx context.Context, rev string) (Untracked, error) {
 }
 
 func (r Repo) ignored(ctx context.Context, env []string) ([]string, error) {
-	out, err := r.output(ctx, env, cmdLsFiles, flagZ, flagOthers, flagIgnored, flagDirectory, flagExcludeStd)
+	out, err := r.output(ctx, env, CmdLsFiles, flagZ, flagOthers, flagIgnored, flagDirectory, flagExcludeStd)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +221,7 @@ func (r Repo) saveList(ctx context.Context, ref string, names []string) error {
 		return err
 	}
 	blob := strings.TrimSpace(string(out))
-	_, err = r.output(ctx, nil, cmdUpdateRef, ref, blob)
+	_, err = r.output(ctx, nil, CmdUpdateRef, ref, blob)
 	return err
 }
 
@@ -319,7 +311,7 @@ func (r Repo) treeDiff(ctx context.Context, commit, tree string) ([]string, erro
 }
 
 func (r Repo) resolve(ctx context.Context, rev string) (string, error) {
-	out, err := r.output(ctx, nil, cmdRevParse, flagVerify, flagEndOfOptions, rev)
+	out, err := r.output(ctx, nil, CmdRevParse, flagVerify, flagEndOfOptions, rev)
 	if err != nil {
 		return empty, err
 	}
@@ -558,12 +550,21 @@ func removeWithParents(root *os.Root, file string, keep []string) error {
 }
 
 func (r Repo) gitDir(ctx context.Context) (string, error) {
-	out, err := r.output(ctx, nil, cmdRevParse, flagAbsGitDir)
+	out, err := r.output(ctx, nil, CmdRevParse, flagAbsGitDir)
 	if err != nil {
 		return empty, err
 	}
 	dir := strings.TrimSpace(string(out))
 	return dir, nil
+}
+
+func (r Repo) withHeadIndex(ctx context.Context, fn func(env []string) error) error {
+	return r.withIndex(ctx, func(env []string) error {
+		if _, err := r.output(ctx, env, cmdReadTree, headRev); err != nil {
+			return err
+		}
+		return fn(env)
+	})
 }
 
 func (r Repo) withIndex(ctx context.Context, fn func(env []string) error) error {

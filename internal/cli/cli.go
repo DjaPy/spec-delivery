@@ -5,20 +5,23 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/djapy/workflow-sdd/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/ops"
 )
 
 const (
-	CodeOK          = 0
-	CodeUsage       = 1
-	CodeNoRoot      = 10
-	CodeLint        = 11
-	CodeNotFound    = 12
-	CodeReadError   = 13
-	CodeIOError     = 14
-	CodePreflight   = 15
-	CodeGatePending = 16
-	CodeChecks      = 17
+	CodeOK          = ops.CodeOK
+	CodeUsage       = ops.CodeUsage
+	CodeNoRoot      = ops.CodeNoRoot
+	CodeLint        = ops.CodeLint
+	CodeNotFound    = ops.CodeNotFound
+	CodeReadError   = ops.CodeReadError
+	CodeIOError     = ops.CodeIOError
+	CodePreflight   = ops.CodePreflight
+	CodeGatePending = ops.CodeGatePending
+	CodeChecks      = ops.CodeChecks
+	CodeRunFailed   = ops.CodeRunFailed
+	CodeInterrupted = ops.CodeInterrupted
 )
 
 const (
@@ -51,6 +54,16 @@ func NewRoot(version string) *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.AddCommand(newStatusCmd(), newLintCmd(), newStepCmd(), newGateCmd(), newCheckCmd(), newVersionCmd(version))
+	root.AddCommand(
+		newApplyCmd(),
+		newGuardCmd(),
+		newRunCmd(),
+		newFeatureCmd(),
+		newChainCmd(),
+		newResumeCmd(),
+		newWatchCmd(),
+		newServeCmd(),
+	)
 	return root
 }
 

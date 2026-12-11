@@ -1,0 +1,3 @@
+- insert:
+    - id: workflow-sdd-panel
+      name: '@workflow-sdd/dsh-panel'

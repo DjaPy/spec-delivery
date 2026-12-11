@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/vcs/vcstest"
+	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
 // Репозиторий с закоммиченным change'ем demo: шаги работают только на нём.

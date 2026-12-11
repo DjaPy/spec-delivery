@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/lint"
-	"github.com/djapy/workflow-sdd/internal/model"
+	"github.com/djapy/spec-delivery/internal/lint"
+	"github.com/djapy/spec-delivery/internal/model"
 )
 
 func change(name string, verdict model.Verdict, mode model.Mode, sections ...model.Section) model.Change {
@@ -100,11 +100,14 @@ func TestVersionJSON(t *testing.T) {
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &doc))
 	assert.Equal(t, map[string]any{
-		"version":      "1.2.3",
-		"statusSchema": float64(Schema),
-		"lintSchema":   float64(LintSchema),
-		"gateSchema":   float64(GateSchema),
-		"checkSchema":  float64(CheckSchema),
+		"version":       "1.2.3",
+		"statusSchema":  float64(Schema),
+		"lintSchema":    float64(LintSchema),
+		"gateSchema":    float64(GateSchema),
+		"checkSchema":   float64(CheckSchema),
+		"runSchema":     float64(RunSchema),
+		"featureSchema": float64(FeatureSchema),
+		"chainSchema":   float64(ChainSchema),
 	}, doc)
 }
 

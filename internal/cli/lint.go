@@ -3,8 +3,8 @@ package cli
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/djapy/workflow-sdd/internal/cliout"
-	"github.com/djapy/workflow-sdd/internal/lint"
+	"github.com/djapy/spec-delivery/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/lint"
 )
 
 func newLintCmd() *cobra.Command {

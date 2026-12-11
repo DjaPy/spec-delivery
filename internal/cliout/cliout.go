@@ -12,15 +12,18 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/djapy/workflow-sdd/internal/lint"
-	"github.com/djapy/workflow-sdd/internal/model"
+	"github.com/djapy/spec-delivery/internal/lint"
+	"github.com/djapy/spec-delivery/internal/model"
 )
 
 const (
-	Schema      = 1
-	LintSchema  = 1
-	GateSchema  = 1
-	CheckSchema = 1
+	Schema        = 1
+	LintSchema    = 1
+	GateSchema    = 1
+	CheckSchema   = 1
+	RunSchema     = 1
+	FeatureSchema = 1
+	ChainSchema   = 1
 
 	jsonErr = "записать json: %w"
 )
@@ -54,11 +57,14 @@ type statusDoc struct {
 }
 
 type versionDoc struct {
-	Version      string `json:"version"`
-	StatusSchema int    `json:"statusSchema"`
-	LintSchema   int    `json:"lintSchema"`
-	GateSchema   int    `json:"gateSchema"`
-	CheckSchema  int    `json:"checkSchema"`
+	Version       string `json:"version"`
+	StatusSchema  int    `json:"statusSchema"`
+	LintSchema    int    `json:"lintSchema"`
+	GateSchema    int    `json:"gateSchema"`
+	CheckSchema   int    `json:"checkSchema"`
+	RunSchema     int    `json:"runSchema"`
+	FeatureSchema int    `json:"featureSchema"`
+	ChainSchema   int    `json:"chainSchema"`
 }
 
 type findingView struct {
@@ -151,11 +157,14 @@ func StatusJSON(w io.Writer, root string, changes []model.Change, details bool) 
 
 func VersionJSON(w io.Writer, version string) error {
 	doc := versionDoc{
-		Version:      version,
-		StatusSchema: Schema,
-		LintSchema:   LintSchema,
-		GateSchema:   GateSchema,
-		CheckSchema:  CheckSchema,
+		Version:       version,
+		StatusSchema:  Schema,
+		LintSchema:    LintSchema,
+		GateSchema:    GateSchema,
+		CheckSchema:   CheckSchema,
+		RunSchema:     RunSchema,
+		FeatureSchema: FeatureSchema,
+		ChainSchema:   ChainSchema,
 	}
 	return writeJSON(w, doc)
 }

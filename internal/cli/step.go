@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/djapy/workflow-sdd/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/cliout"
 )
 
 const changeStepArgs = 2
@@ -43,7 +43,7 @@ func newStepCmd() *cobra.Command {
 		},
 	}
 	cmd.PersistentFlags().StringVar(&root, flagRoot, "", usageRoot)
-	cmd.AddCommand(start, finish, abort)
+	cmd.AddCommand(start, finish, abort, newStepRunCmd())
 	return cmd
 }
 

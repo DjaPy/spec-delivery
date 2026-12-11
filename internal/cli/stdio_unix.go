@@ -1,0 +1,59 @@
+//go:build unix
+
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+// Унаследованные stdin/stdout обычно блокирующие. Дубликат с O_NONBLOCK
+// позволяет Go прервать ожидающий I/O при закрытии, а EPIPE на нём не убивает
+// процесс SIGPIPE: сервис успевает сохранить прерванный прогон.
+func ownedStdio(file *os.File) (stdioFile, error) {
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return stdioFile{}, fmt.Errorf("получить поток: %w", err)
+	}
+	descriptor := stdioDescriptor{fd: -1}
+	if err := raw.Control(descriptor.dup); err != nil {
+		return stdioFile{}, fmt.Errorf("дублировать поток: %w", err)
+	}
+	if descriptor.err != nil {
+		return stdioFile{}, fmt.Errorf("дублировать поток: %w", descriptor.err)
+	}
+	owned := os.NewFile(uintptr(descriptor.fd), file.Name())
+	cleanup := func() {
+		_ = owned.Close()
+		if descriptor.flags&unix.O_NONBLOCK == 0 {
+			_ = raw.Control(func(fd uintptr) {
+				_ = syscall.SetNonblock(int(fd), false)
+			})
+		}
+	}
+	return stdioFile{File: owned, cleanup: cleanup}, nil
+}
+
+type stdioDescriptor struct {
+	fd    int
+	flags int
+	err   error
+}
+
+func (d *stdioDescriptor) dup(original uintptr) {
+	d.flags, d.err = unix.FcntlInt(original, unix.F_GETFL, 0)
+	if d.err != nil {
+		return
+	}
+	d.fd, d.err = unix.FcntlInt(original, unix.F_DUPFD_CLOEXEC, 3)
+	if d.err != nil {
+		return
+	}
+	if err := syscall.SetNonblock(d.fd, true); err != nil {
+		d.err = errors.Join(err, syscall.Close(d.fd))
+	}
+}

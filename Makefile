@@ -11,7 +11,7 @@ export PATH := $(GOROOT)/bin:$(PATH)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test test-coverage lint lint-specs fmt check-dependencies vuln update-dependencies all-check clean
+.PHONY: help build build-fake-agent test test-coverage lint lint-specs fmt check-dependencies vuln update-dependencies all-check clean
 
 help: ## Список целей
 	@grep -E '^[a-zA-Z_%-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-22s %s\n", $$1, $$2}'
@@ -19,10 +19,13 @@ help: ## Список целей
 build: ## Собрать bin/sdd
 	$(GO) build -o $(BIN) ./cmd/sdd
 
-test: ## Тесты (PKG, TESTFLAGS переопределяются)
+build-fake-agent: ## Собрать проверочного исполнителя без модели
+	$(GO) build -o bin/sdd-fake-agent ./cmd/sdd-fake-agent
+
+test: build build-fake-agent ## Тесты (PKG, TESTFLAGS переопределяются)
 	$(GO) test -v $(TESTFLAGS) $(PKG)
 
-test-coverage: ## Тесты с -race и покрытием
+test-coverage: build build-fake-agent ## Тесты с -race и покрытием
 	@echo "=== Run tests ==="
 	$(GO) test -race -coverprofile=$(COVERPROFILE) $(PKG)
 	$(GO) tool cover -func=$(COVERPROFILE)

@@ -8,10 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/djapy/workflow-sdd/internal/cliout"
-	"github.com/djapy/workflow-sdd/internal/gate"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/gate"
+	"github.com/djapy/spec-delivery/internal/ops"
 )
 
 const (
@@ -124,20 +123,15 @@ func runDecisionReason(
 }
 
 func runGateList(cmd *cobra.Command, args []string, root string, asJSON bool) error {
-	ctx := cmd.Context()
-	ws, err := openGate(ctx, root, args)
-	if err != nil {
-		return err
-	}
-	views, err := ws.List(ctx, args)
+	result, err := ops.GateList(cmd.Context(), ops.GateLive, root, args...)
 	if err != nil {
 		return gateExit(err)
 	}
 	out := cmd.OutOrStdout()
 	if asJSON {
-		err = cliout.GateJSON(out, ws.Root(), views)
+		err = cliout.GateJSON(out, result.Root, result.Views)
 	} else {
-		err = cliout.GateList(out, views)
+		err = cliout.GateList(out, result.Views)
 	}
 	if err != nil {
 		return ExitError{Code: CodeIOError, Err: err}
@@ -146,21 +140,15 @@ func runGateList(cmd *cobra.Command, args []string, root string, asJSON bool) er
 }
 
 func runGateShow(cmd *cobra.Command, args []string, root string, asJSON bool) error {
-	ctx := cmd.Context()
-	ws, err := openGate(ctx, root, args)
-	if err != nil {
-		return err
-	}
-	view, err := ws.Show(ctx, args[0], args[1])
+	result, err := ops.GateShow(cmd.Context(), ops.GateLive, root, args[0], args[1])
 	if err != nil {
 		return gateExit(err)
 	}
 	out := cmd.OutOrStdout()
 	if asJSON {
-		views := []gate.View{view}
-		err = cliout.GateJSON(out, ws.Root(), views)
+		err = cliout.GateJSON(out, result.Root, result.Views)
 	} else {
-		err = cliout.GateShow(out, view)
+		err = cliout.GateShow(out, result.Views[0])
 	}
 	if err != nil {
 		return ExitError{Code: CodeIOError, Err: err}
@@ -258,29 +246,5 @@ func printable(err error) error {
 // и окружения, которые получают IO_ERROR.
 func gateExit(err error) error {
 	shown := printableError{err: err}
-	code := gateCode(err)
-	return ExitError{Code: code, Err: shown}
-}
-
-func gateCode(err error) int {
-	switch {
-	case isType[gate.PendingError](err):
-		return CodeGatePending
-	case isType[gate.PreflightError](err), isType[vcs.PreflightError](err),
-		isType[vcs.DivergedError](err), isType[vcs.RulesChangedError](err), isType[vcs.BlockedError](err):
-		return CodePreflight
-	case isType[gate.NotFoundError](err), isType[gate.NoAttemptsError](err):
-		return CodeNotFound
-	case isType[gate.UsageError](err):
-		return CodeUsage
-	case isType[project.ReadError](err):
-		return CodeReadError
-	default:
-		return CodeIOError
-	}
-}
-
-func isType[T error](err error) bool {
-	_, ok := errors.AsType[T](err)
-	return ok
+	return ExitError{Code: ops.Code(err), Err: shown}
 }

@@ -67,9 +67,9 @@ func (r Repo) ChangeWorktree(ctx context.Context, change, dir, required string) 
 		return Worktree{}, ErrNotCommitted
 	}
 
-	args := []string{cmdWorktree, cmdAdd, flagQuiet, dir, wt.Branch}
+	args := []string{CmdWorktree, cmdAdd, flagQuiet, dir, wt.Branch}
 	if !exists {
-		args = []string{cmdWorktree, cmdAdd, flagQuiet, flagBranch, wt.Branch, dir, headRev}
+		args = []string{CmdWorktree, cmdAdd, flagQuiet, flagBranch, wt.Branch, dir, headRev}
 	}
 	if _, err := r.output(ctx, nil, args...); err != nil {
 		return Worktree{}, err
@@ -97,11 +97,24 @@ func (r Repo) ChangeBase(ctx context.Context, change string) (string, error) {
 	return headRev, nil
 }
 
+// ChangeBaseTree фиксирует дерево, которое получит новая рабочая копия.
+func (r Repo) ChangeBaseTree(ctx context.Context, change string) (string, error) {
+	base, err := r.ChangeBase(ctx, change)
+	if err != nil {
+		return empty, err
+	}
+	tree, err := r.resolve(ctx, base+treeSuffix)
+	if err != nil {
+		return empty, fmt.Errorf("получить исходное дерево %s: %w", change, err)
+	}
+	return tree, nil
+}
+
 // Репозиторий worktree с явными GIT_DIR и GIT_WORK_TREE. Файл .git в worktree
 // может переписать агент: тогда git взял бы его конфиг, фильтры и исключения.
 // Служебный каталог ищется в основном репозитории по его файлу gitdir.
 func (r Repo) Worktree(ctx context.Context, dir string) (Repo, error) {
-	out, err := r.output(ctx, nil, cmdRevParse, flagPathAbsolute, flagCommonDir)
+	out, err := r.output(ctx, nil, CmdRevParse, flagPathAbsolute, flagCommonDir)
 	if err != nil {
 		return Repo{}, err
 	}
@@ -139,6 +152,18 @@ func (r Repo) Worktree(ctx context.Context, dir string) (Repo, error) {
 		return wt, nil
 	}
 	return Repo{}, ErrUnlinkedWorktree
+}
+
+func (r Repo) OnBranch(ctx context.Context, branch string) (bool, error) {
+	out, err := r.output(ctx, nil, cmdSymbolicRef, flagQuiet, headRev)
+	gitErr, ok := errors.AsType[Error](err)
+	if ok && gitErr.Stderr == empty {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(out)) == branch, nil
 }
 
 func checkGitFile(dir, gitDir string) error {
@@ -182,7 +207,7 @@ func reuse(wt Worktree) (Worktree, error) {
 
 // С --quiet отсутствие ссылки — код 1 без вывода; остальное — настоящий сбой.
 func (r Repo) refExists(ctx context.Context, rev string) (bool, error) {
-	_, err := r.output(ctx, nil, cmdRevParse, flagVerify, flagQuiet, flagEndOfOptions, rev)
+	_, err := r.output(ctx, nil, CmdRevParse, flagVerify, flagQuiet, flagEndOfOptions, rev)
 	gitErr, ok := errors.AsType[Error](err)
 	if ok && gitErr.Stderr == empty {
 		return false, nil
@@ -194,7 +219,7 @@ func (r Repo) refExists(ctx context.Context, rev string) (bool, error) {
 }
 
 func (r Repo) worktrees(ctx context.Context) ([]worktreeEntry, error) {
-	out, err := r.output(ctx, nil, cmdWorktree, cmdList, flagPorcelain, flagZ)
+	out, err := r.output(ctx, nil, CmdWorktree, cmdList, flagPorcelain, flagZ)
 	if err != nil {
 		return nil, err
 	}

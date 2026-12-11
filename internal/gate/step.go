@@ -9,36 +9,22 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/djapy/workflow-sdd/internal/mdscan"
-	"github.com/djapy/workflow-sdd/internal/model"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/tasksmd"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/mdscan"
+	"github.com/djapy/spec-delivery/internal/model"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/tasksmd"
+	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 const currentDir = "."
 
-func stepID(kind model.Kind, number int) string {
-	switch kind {
-	case model.KindImpl:
-		return strconv.Itoa(number)
-	case model.KindReview:
-		return StepReview
-	case model.KindFixes:
-		return StepFixes
-	default:
-		return ""
-	}
-}
-
 func Steps(sections []model.Section) []string {
 	var steps []string
 	for _, s := range sections {
-		id := stepID(s.Kind, s.Number)
+		id := model.StepID(s.Kind, s.Number)
 		if id != "" && !slices.Contains(steps, id) {
 			steps = append(steps, id)
 		}
@@ -48,26 +34,12 @@ func Steps(sections []model.Section) []string {
 
 func stepSection(sections []model.Section, step string) (model.Section, bool) {
 	for _, s := range sections {
-		id := stepID(s.Kind, s.Number)
+		id := model.StepID(s.Kind, s.Number)
 		if id == step {
 			return s, true
 		}
 	}
 	return model.Section{}, false
-}
-
-// Шаг из аргумента становится частью пути и ref'а, поэтому до разбора tasks.md
-// принимается только то, что вообще может быть шагом.
-func validStep(step string) bool {
-	if step == StepReview || step == StepFixes {
-		return true
-	}
-	n, err := strconv.Atoi(step)
-	if err != nil || n <= 0 {
-		return false
-	}
-	canonical := strconv.Itoa(n)
-	return canonical == step
 }
 
 func validFile(file string) bool {
@@ -91,6 +63,11 @@ func (w Workspace) Start(ctx context.Context, name, step string) (View, error) {
 	}
 	defer unlock()
 
+	view, err := w.start(ctx, name, step)
+	return view, err
+}
+
+func (w Workspace) start(ctx context.Context, name, step string) (View, error) {
 	section, err := w.startable(ctx, name, step)
 	if err != nil {
 		return View{}, err
@@ -100,7 +77,7 @@ func (w Workspace) Start(ctx context.Context, name, step string) (View, error) {
 		return View{}, err
 	}
 	tasks := w.tasksPath(name)
-	wt, err := w.repo.ChangeWorktree(ctx, name, w.worktreePath(name), tasks)
+	wt, err := w.checkedWorktree(ctx, name, tasks)
 	if err != nil {
 		return View{}, fmt.Errorf(stepErr, step, name, err)
 	}
@@ -118,7 +95,7 @@ func (w Workspace) Start(ctx context.Context, name, step string) (View, error) {
 		attempt.Refine = input.Refine
 	}
 
-	ref := snapshotRef(name, step, attempt.Number, snapPre)
+	ref := w.snapshotRef(name, step, attempt.Number, snapPre)
 	message := snapshotMessage(name, step, attempt.Number, snapPre)
 	attempt.Pre, err = repo.Snapshot(ctx, ref, message)
 	if err != nil {
@@ -128,8 +105,8 @@ func (w Workspace) Start(ctx context.Context, name, step string) (View, error) {
 	if err != nil {
 		return View{}, fmt.Errorf(stepErr, step, name, err)
 	}
-	ignoredRef := snapshotRef(name, step, attempt.Number, snapIgnored)
-	dirsRef := snapshotRef(name, step, attempt.Number, snapDirs)
+	ignoredRef := w.snapshotRef(name, step, attempt.Number, snapIgnored)
+	dirsRef := w.snapshotRef(name, step, attempt.Number, snapDirs)
 	err = repo.SaveUntracked(ctx, ignoredRef, dirsRef, untracked)
 	if err != nil {
 		return View{}, fmt.Errorf(stepErr, step, name, err)
@@ -178,6 +155,11 @@ func (w Workspace) startable(ctx context.Context, name, step string) (model.Sect
 	if err != nil {
 		return model.Section{}, err
 	}
+	section, err := sectionToStart(data, step)
+	return section, err
+}
+
+func sectionToStart(data []byte, step string) (model.Section, error) {
 	sections, unclosed := tasksmd.Parse(data)
 	if unclosed != (mdscan.Unclosed{}) {
 		return model.Section{}, ErrBrokenTasks
@@ -224,6 +206,11 @@ func (w Workspace) Finish(ctx context.Context, name, step string) (View, error) 
 	}
 	defer unlock()
 
+	view, err := w.finish(ctx, name, step)
+	return view, err
+}
+
+func (w Workspace) finish(ctx context.Context, name, step string) (View, error) {
 	g, err := w.read(ctx, name, step)
 	if err != nil {
 		return View{}, err
@@ -241,7 +228,7 @@ func (w Workspace) Finish(ctx context.Context, name, step string) (View, error) 
 	if err != nil {
 		return View{}, err
 	}
-	err = checkHead(ctx, repo, name, attempt)
+	err = w.checkHead(ctx, repo, name, attempt)
 	if err != nil {
 		return View{}, err
 	}
@@ -252,7 +239,7 @@ func (w Workspace) Finish(ctx context.Context, name, step string) (View, error) 
 		return View{}, fmt.Errorf(stepErr, step, name, err)
 	}
 
-	ref := snapshotRef(name, step, attempt.Number, snapPost)
+	ref := w.snapshotRef(name, step, attempt.Number, snapPost)
 	message := snapshotMessage(name, step, attempt.Number, snapPost)
 	attempt.Post, err = repo.Snapshot(ctx, ref, message)
 	if err != nil {
@@ -343,7 +330,7 @@ func findings(step, file string, pre, post []byte) []Finding {
 		}
 		if line.Heading != "" {
 			kind, number := model.ClassifyHeading(line.Heading)
-			current = stepID(kind, number)
+			current = model.StepID(kind, number)
 			return
 		}
 		box, ok := tasksmd.ParseCheckbox(line.Text)
@@ -361,7 +348,7 @@ func findings(step, file string, pre, post []byte) []Finding {
 		doneBefore[s.Heading] += s.Done
 	}
 	for _, s := range postSections {
-		id := stepID(s.Kind, s.Number)
+		id := model.StepID(s.Kind, s.Number)
 		before := doneBefore[s.Heading]
 		if id == step || s.Done <= before {
 			continue
@@ -417,9 +404,13 @@ func (w Workspace) checkName(ctx context.Context, name string) error {
 	return nil
 }
 
+func (w Workspace) begin(ctx context.Context, name string) (func(), error) {
+	return w.beginWithLock(ctx, name, w.lock)
+}
+
 // Имя change'а становится путём в .sdd/ и ref'ом, поэтому проверяется до
 // блокировки; .sdd/ со своим .gitignore создаётся до неё же.
-func (w Workspace) begin(ctx context.Context, name string) (func(), error) {
+func (w Workspace) beginWithLock(ctx context.Context, name string, lock func(string) (func(), error)) (func(), error) {
 	if err := w.checkName(ctx, name); err != nil {
 		return nil, err
 	}
@@ -429,15 +420,23 @@ func (w Workspace) begin(ctx context.Context, name string) (func(), error) {
 	if err := w.checkLinks(name); err != nil {
 		return nil, err
 	}
-	return w.lock(name)
+	return lock(name)
 }
 
 func (w Workspace) beginStep(ctx context.Context, name, step string) (func(), error) {
-	unlock, err := w.begin(ctx, name)
+	return w.beginStepWithLock(ctx, name, step, w.lock)
+}
+
+func (w Workspace) beginStepWithLock(
+	ctx context.Context,
+	name, step string,
+	lock func(string) (func(), error),
+) (func(), error) {
+	unlock, err := w.beginWithLock(ctx, name, lock)
 	if err != nil {
 		return nil, err
 	}
-	if !validStep(step) {
+	if !model.ValidStep(step) {
 		unlock()
 		steps := w.knownSteps(name)
 		return nil, NotFoundError{Step: step, Steps: steps}

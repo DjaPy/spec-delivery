@@ -8,7 +8,7 @@ import (
 
 	"charm.land/fang/v2"
 
-	"github.com/djapy/workflow-sdd/internal/cli"
+	"github.com/djapy/spec-delivery/internal/cli"
 )
 
 var version = "dev"

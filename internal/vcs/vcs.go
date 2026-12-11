@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +14,7 @@ import (
 )
 
 const (
-	gitBin      = "git"
+	GitBinary   = "git"
 	headRev     = "HEAD"
 	branchRefs  = "refs/heads/"
 	branchSpace = "change/"
@@ -38,18 +40,18 @@ const (
 	cmdCheckRefFormat = "check-ref-format"
 	cmdCheckoutIndex  = "checkout-index"
 	cmdCommitTree     = "commit-tree"
-	cmdConfig         = "config"
+	CmdConfig         = "config"
 	cmdForEachRef     = "for-each-ref"
 	cmdHashObject     = "hash-object"
 	cmdDiffTree       = "diff-tree"
 	cmdList           = "list"
 	cmdLsTree         = "ls-tree"
-	cmdLsFiles        = "ls-files"
+	CmdLsFiles        = "ls-files"
 	cmdReadTree       = "read-tree"
-	cmdRevParse       = "rev-parse"
+	CmdRevParse       = "rev-parse"
 	cmdSymbolicRef    = "symbolic-ref"
-	cmdUpdateRef      = "update-ref"
-	cmdWorktree       = "worktree"
+	CmdUpdateRef      = "update-ref"
+	CmdWorktree       = "worktree"
 	cmdWriteTree      = "write-tree"
 
 	objBlob = "blob"
@@ -78,6 +80,7 @@ const (
 	flagNoGPGSign      = "--no-gpg-sign"
 	flagNoRenames      = "--no-renames"
 	flagObjectType     = "--format=%(objecttype)"
+	flagObjectMode     = "--format=%(objectmode)"
 	flagParent         = "-p"
 	flagPorcelain      = "--porcelain"
 	flagQuiet          = "--quiet"
@@ -129,7 +132,7 @@ const (
 	envXDGConfig = "XDG_CONFIG_HOME"
 	envHome      = "HOME"
 	xdgDefault   = ".config"
-	gitConfigDir = gitBin
+	gitConfigDir = GitBinary
 
 	envAuthorName     = "GIT_AUTHOR_NAME="
 	envAuthorEmail    = "GIT_AUTHOR_EMAIL="
@@ -178,7 +181,7 @@ type Error struct {
 func (e Error) Error() string {
 	args := strings.Join(e.Args, argSep)
 	cause := e.Err.Error()
-	msg := gitBin + argSep + args + errSep + cause
+	msg := GitBinary + argSep + args + errSep + cause
 	if e.Stderr != empty {
 		msg += errSep + e.Stderr
 	}
@@ -195,13 +198,13 @@ type Repo struct {
 }
 
 func Open(ctx context.Context, dir string) (Repo, error) {
-	bin, err := exec.LookPath(gitBin)
+	bin, err := exec.LookPath(GitBinary)
 	if err != nil {
 		return Repo{}, ErrNoGit
 	}
 	r := Repo{bin: bin, dir: dir}
 
-	out, err := r.output(ctx, nil, cmdRevParse, flagInsideWorkTree)
+	out, err := r.output(ctx, nil, CmdRevParse, flagInsideWorkTree)
 	gitErr, ok := errors.AsType[Error](err)
 	if ok && strings.Contains(gitErr.Stderr, notARepository) {
 		return Repo{}, ErrNotRepo
@@ -238,7 +241,7 @@ func (r Repo) userConfig(ctx context.Context) ([]string, error) {
 // Код 1 без stderr — ключ не задан в этой области.
 func (r Repo) userValue(ctx context.Context, key string) (string, error) {
 	for _, scope := range userScopes {
-		out, err := r.output(ctx, nil, cmdConfig, scope, flagIncludes, flagGet, key)
+		out, err := r.output(ctx, nil, CmdConfig, scope, flagIncludes, flagGet, key)
 		gitErr, ok := errors.AsType[Error](err)
 		if ok && gitErr.Stderr == empty {
 			continue
@@ -287,7 +290,7 @@ func (r Repo) MainTree(ctx context.Context) (string, error) {
 }
 
 func (r Repo) Prefix(ctx context.Context) (string, error) {
-	out, err := r.output(ctx, nil, cmdRevParse, flagShowPrefix)
+	out, err := r.output(ctx, nil, CmdRevParse, flagShowPrefix)
 	if err != nil {
 		return empty, err
 	}
@@ -295,8 +298,24 @@ func (r Repo) Prefix(ctx context.Context) (string, error) {
 	return prefix, nil
 }
 
+func (r Repo) IgnoredBySnapshot(ctx context.Context, file string) (bool, error) {
+	var ignored bool
+	err := r.withHeadIndex(ctx, func(env []string) error {
+		_, err := r.output(ctx, env, "check-ignore", flagQuiet, flagPathspecs, "./"+file)
+		if err == nil {
+			ignored = true
+			return nil
+		}
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+			return nil
+		}
+		return fmt.Errorf("проверить исключение Git для %q: %w", file, err)
+	})
+	return ignored, err
+}
+
 func (r Repo) Tracked(ctx context.Context, path string) (bool, error) {
-	out, err := r.output(ctx, literalPaths, cmdLsFiles, flagZ, flagPathspecs, path)
+	out, err := r.output(ctx, literalPaths, CmdLsFiles, flagZ, flagPathspecs, path)
 	if err != nil {
 		return false, err
 	}
@@ -366,6 +385,23 @@ func (r Repo) HasFile(ctx context.Context, rev, file string) (bool, error) {
 func (r Repo) ReadBlob(ctx context.Context, rev, file string) ([]byte, error) {
 	object := rev + colon + file
 	return r.output(ctx, nil, cmdCatFile, flagEndOfOptions, objBlob, object)
+}
+
+// ReadRegular отличает обычный файл из сохранённого дерева от ссылки и каталога.
+func (r Repo) ReadRegular(ctx context.Context, tree, file string) ([]byte, error) {
+	out, err := r.output(ctx, literalPaths, cmdLsTree, flagObjectMode, flagEndOfOptions, tree, flagPathspecs, file)
+	if err != nil {
+		return nil, err
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "":
+		return nil, fs.ErrNotExist
+	case "100644", "100755":
+		data, readErr := r.ReadBlob(ctx, tree, file)
+		return data, readErr
+	default:
+		return nil, fmt.Errorf("%s в дереве Git не обычный файл", file)
+	}
 }
 
 func (r Repo) output(ctx context.Context, env []string, args ...string) ([]byte, error) {

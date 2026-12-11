@@ -1,0 +1,28 @@
+{{define "normalize"}}
+function normalize(name, input) {
+  switch (name) {
+    case "bash":
+      if (typeof input.command === "string") return ["shell", { command: input.command }];
+      break;
+    case "write":
+      if (typeof input.path === "string" && typeof input.content === "string")
+        return ["write", { path: input.path, content: input.content }];
+      break;
+    case "edit": {
+      if (Array.isArray(input.edits) && input.edits.length !== 1)
+        return ["other", {}];
+      const edit = Array.isArray(input.edits) ? input.edits[0] : input;
+      if (typeof input.path === "string" && typeof edit.oldText === "string" && typeof edit.newText === "string")
+        return ["edit", { path: input.path, old: edit.oldText, new: edit.newText }];
+      break;
+    }
+    case "read":
+    case "ls":
+      return ["other", { operation: "read", path: input.path ?? "." }];
+    case "grep":
+    case "find":
+      return ["other", { operation: "read", path: input.path ?? ".", recursive: true }];
+  }
+  return ["other", {}];
+}
+{{end}}

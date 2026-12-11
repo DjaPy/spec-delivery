@@ -1,0 +1,24 @@
+{{define "normalize"}}
+function normalize(name, input) {
+  switch (name) {
+    case "bash":
+      // У этого инструмента каталог и окружение задаются отдельно от команды.
+      if (typeof input.command === "string" && (input.cwd === undefined || input.cwd === ".") &&
+          input.env === undefined && !input.async && !input.pty)
+        return ["shell", { command: input.command }];
+      break;
+    case "write":
+      // Ссылки на устройства, архивы и адреса удалённых файлов требуют другого разбора.
+      if (typeof input.path === "string" && /^[\p{L}\p{N} ._/-]+$/u.test(input.path) &&
+          typeof input.content === "string")
+        return ["write", { path: input.path, content: input.content }];
+      break;
+    case "read":
+      return ["other", { operation: "read", path: input.path ?? "." }];
+    case "grep":
+    case "glob":
+      return ["other", { operation: "read", path: input.path ?? ".", recursive: true }];
+  }
+  return ["other", {}];
+}
+{{end}}

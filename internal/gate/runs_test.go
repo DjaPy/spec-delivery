@@ -10,11 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/gate"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/vcs"
-	"github.com/djapy/workflow-sdd/internal/vcs/vcstest"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/gate"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
 func TestRunFromWorktreeIsSavedInMainTree(t *testing.T) {

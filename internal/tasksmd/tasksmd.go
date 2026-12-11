@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/djapy/workflow-sdd/internal/mdscan"
-	"github.com/djapy/workflow-sdd/internal/model"
+	"github.com/djapy/spec-delivery/internal/mdscan"
+	"github.com/djapy/spec-delivery/internal/model"
 )
 
 var (
@@ -16,23 +16,43 @@ var (
 )
 
 const (
-	boxOpen    = "["
-	boxClose   = "]"
-	clearedBox = "[ ]"
+	boxOpen      = "["
+	boxClose     = "]"
+	clearedBox   = "[ ]"
+	reviewRepeat = "re-run review on fixes"
 )
 
 // Текст с открытыми чекбоксами: две версии, различающиеся только отметками,
 // после этого совпадают. Чекбокс узнаётся тем же разбором, что в Parse: в блоке
 // кода и комментарии отметка остаётся как есть — это текст, а не задача.
 func ClearMarks(data []byte) []byte {
+	cleared := ClearSectionMarks(data, "")
+	return cleared
+}
+
+// Пустой идентификатор снимает отметки во всём документе для проверки снимков.
+func ClearSectionMarks(data []byte, step string) []byte {
 	var (
-		out bytes.Buffer
-		raw = slices.Collect(bytes.Lines(data))
+		out     bytes.Buffer
+		raw     = slices.Collect(bytes.Lines(data))
+		current string
 	)
 	mdscan.Walk(data, func(line mdscan.Line) {
 		text := raw[line.Num-1]
+		if line.Heading != "" {
+			kind, number := model.ClassifyHeading(line.Heading)
+			current = model.StepID(kind, number)
+		}
+		if line.Fenced || line.Comment {
+			out.Write(text)
+			return
+		}
 		box, ok := ParseCheckbox(line.Text)
-		if line.Fenced || line.Comment || !ok {
+		if !ok {
+			out.Write(text)
+			return
+		}
+		if step != "" && (current != step || !editableMark(line, box)) {
 			out.Write(text)
 			return
 		}
@@ -41,6 +61,71 @@ func ClearMarks(data []byte) []byte {
 		out.Write(cleared)
 	})
 	return out.Bytes()
+}
+
+// При проверке правки снимаем только обычные отметки, возможные в документе задач.
+func editableMark(line mdscan.Line, box Checkbox) bool {
+	if line.HTML || line.Table {
+		return false
+	}
+	switch box.Box {
+	case " ", "x", "X":
+		return true
+	default:
+		return false
+	}
+}
+
+type Task struct {
+	Line int
+	Checkbox
+}
+
+func SectionTasks(data []byte, step string) []Task {
+	var tasks []Task
+	var current string
+	mdscan.Walk(data, func(line mdscan.Line) {
+		if line.Heading != "" {
+			kind, number := model.ClassifyHeading(line.Heading)
+			current = model.StepID(kind, number)
+		}
+		if current == step && !line.Fenced && !line.Comment {
+			if box, ok := ParseCheckbox(line.Text); ok && editableMark(line, box) {
+				tasks = append(tasks, Task{Line: line.Num, Checkbox: box})
+			}
+		}
+	})
+	return tasks
+}
+
+func IsReviewRepeat(text string) bool {
+	return strings.HasSuffix(strings.ToLower(text), reviewRepeat)
+}
+
+func RepeatTask(data []byte) (Task, bool) {
+	tasks := SectionTasks(data, string(model.KindFixes))
+	if len(tasks) == 0 {
+		return Task{}, false
+	}
+	last := tasks[len(tasks)-1]
+	return last, IsReviewRepeat(last.Text)
+}
+
+func MarkTasks(data []byte, tasks []Task, marked []int, done bool) []byte {
+	lines := slices.Collect(bytes.Lines(data))
+	target := clearedBox
+	if done {
+		target = "[x]"
+	}
+	for _, task := range tasks {
+		if slices.Contains(marked, task.Line) {
+			i := task.Line - 1
+			before := boxOpen + task.Box + boxClose
+			lines[i] = bytes.Replace(lines[i], []byte(before), []byte(target), 1)
+		}
+	}
+	result := bytes.Join(lines, nil)
+	return result
 }
 
 type Checkbox struct {

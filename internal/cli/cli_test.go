@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/cliout"
 )
 
 const (
@@ -302,10 +302,12 @@ func TestVersion(t *testing.T) {
 	require.Equal(t, CodeOK, code)
 
 	var doc struct {
-		Version      string `json:"version"`
-		StatusSchema int    `json:"statusSchema"`
-		LintSchema   int    `json:"lintSchema"`
-		GateSchema   int    `json:"gateSchema"`
+		Version       string `json:"version"`
+		StatusSchema  int    `json:"statusSchema"`
+		LintSchema    int    `json:"lintSchema"`
+		GateSchema    int    `json:"gateSchema"`
+		RunSchema     int    `json:"runSchema"`
+		FeatureSchema int    `json:"featureSchema"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
 	assert.Equal(t, "test", doc.Version)
@@ -313,4 +315,6 @@ func TestVersion(t *testing.T) {
 	assert.Equal(t, cliout.Schema, doc.StatusSchema)
 	assert.Equal(t, cliout.LintSchema, doc.LintSchema)
 	assert.Equal(t, cliout.GateSchema, doc.GateSchema)
+	assert.Equal(t, 1, doc.RunSchema)
+	assert.Equal(t, 1, doc.FeatureSchema)
 }

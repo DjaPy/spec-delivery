@@ -10,15 +10,28 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/model"
+	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 const (
 	lineBreak = "\n"
 	space     = ' '
 )
+
+// ExpectedVersion — версия гейта, которую клиент показал человеку. Нулевое
+// значение не отключает проверку: RPC всегда передаёт попытку и post.
+type ExpectedVersion struct {
+	Attempt int
+	Post    string
+}
+
+// ErrConflict — действие пришло по устаревшей версии гейта: после показа
+// изменились попытка, post-снимок или состояние. Клиент перечитывает гейт.
+var ErrConflict = errors.New("гейт изменился после показа: перечитайте состояние")
 
 var decisions = []State{StateAccepted, StateRolledBack, StateRefined}
 
@@ -30,6 +43,52 @@ func validDecision(state State, kind Refine) bool {
 		return kind == ""
 	}
 	return slices.Contains(refineKinds, kind)
+}
+
+// Без ожидаемой версии сохраняются прежние ошибки CLI; с версией любое
+// расхождение с показанным гейтом — ErrConflict, чтобы клиент перечитал его.
+func matchAttempt(a Attempt, expected *ExpectedVersion) error {
+	if expected == nil {
+		if a.State != StatePending {
+			return ErrNotPending
+		}
+		return nil
+	}
+	if a.State != StatePending || a.stale || a.Number != expected.Attempt || a.Post != expected.Post {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (w Workspace) beginDecision(ctx context.Context, name, step string, expected *ExpectedVersion) (func(), error) {
+	if expected == nil {
+		return w.beginStep(ctx, name, step)
+	}
+	return w.beginStepWithLock(ctx, name, step, func(change string) (func(), error) {
+		return w.waitDecisionLock(ctx, change)
+	})
+}
+
+// Ждём только освобождения замка: после конкурирующей записи версию надо
+// перечитать под блокировкой, не повторяя само действие.
+func (w Workspace) waitDecisionLock(ctx context.Context, name string) (func(), error) {
+	const retryInterval = 20 * time.Millisecond
+	ticker := time.NewTicker(retryInterval)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("ожидание блокировки гейта: %w", err)
+		}
+		unlock, err := w.lock(name)
+		if !errors.Is(err, ErrBusy) {
+			return unlock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("ожидание блокировки гейта: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 // Решение принимается только по тому, что показал гейт: если worktree успели
@@ -45,6 +104,30 @@ func (w Workspace) DecideWithReason(
 	kind Refine,
 	reason string,
 ) (View, error) {
+	return w.decide(ctx, name, step, nil, state, kind, reason)
+}
+
+// DecideExpected применяет решение только к показанной версии гейта: если
+// попытка, post-снимок или состояние успели измениться, возвращается ErrConflict.
+func (w Workspace) DecideExpected(
+	ctx context.Context,
+	name, step string,
+	expected ExpectedVersion,
+	state State,
+	kind Refine,
+	reason string,
+) (View, error) {
+	return w.decide(ctx, name, step, &expected, state, kind, reason)
+}
+
+func (w Workspace) decide(
+	ctx context.Context,
+	name, step string,
+	expected *ExpectedVersion,
+	state State,
+	kind Refine,
+	reason string,
+) (View, error) {
 	if !validDecision(state, kind) {
 		return View{}, ErrBadDecision
 	}
@@ -52,7 +135,7 @@ func (w Workspace) DecideWithReason(
 		(state != StateAccepted || strings.TrimSpace(reason) == "" || strings.ContainsAny(reason, "\r\n")) {
 		return View{}, UsageError{"причина должна быть непустой строкой для accept"}
 	}
-	unlock, err := w.beginStep(ctx, name, step)
+	unlock, err := w.beginDecision(ctx, name, step, expected)
 	if err != nil {
 		return View{}, err
 	}
@@ -67,8 +150,9 @@ func (w Workspace) DecideWithReason(
 		err = w.unknownStep(name, step, ErrNotPending)
 		return View{}, err
 	}
-	if attempt.State != StatePending {
-		return View{}, ErrNotPending
+	matchErr := matchAttempt(attempt, expected)
+	if matchErr != nil {
+		return View{}, matchErr
 	}
 	if attempt.stale {
 		return View{}, ErrStaleFinish
@@ -107,7 +191,7 @@ func (w Workspace) settle(ctx context.Context, v View) error {
 	if err != nil {
 		return err
 	}
-	err = checkHead(ctx, repo, v.Gate.Change, a)
+	err = w.checkHead(ctx, repo, v.Gate.Change, a)
 	if err != nil {
 		return err
 	}
@@ -125,6 +209,9 @@ func (w Workspace) settle(ctx context.Context, v View) error {
 			return PreflightError{
 				fmt.Sprintf("fast: %s; выполните sdd check fast в worktree или укажите --reason", v.Checks.Fast),
 			}
+		}
+		if w.chain != nil {
+			return appendChainReport(ctx, repo, v, report)
 		}
 		return appendReport(v, report)
 	}
@@ -185,7 +272,7 @@ func (w Workspace) Abort(ctx context.Context, name, step string) (View, error) {
 	if attempt.State != StateRunning {
 		return View{}, ErrNotRunning
 	}
-	err = checkHead(ctx, repo, name, attempt)
+	err = w.checkHead(ctx, repo, name, attempt)
 	if err != nil {
 		return View{}, err
 	}
@@ -204,7 +291,7 @@ func (w Workspace) Abort(ctx context.Context, name, step string) (View, error) {
 
 func (w Workspace) abortWork(ctx context.Context, repo vcs.Repo, g *Gate, a Attempt) (Attempt, error) {
 	if a.Post == "" {
-		ref := snapshotRef(g.Change, g.Step, a.Number, snapPost)
+		ref := w.snapshotRef(g.Change, g.Step, a.Number, snapPost)
 		message := snapshotMessage(g.Change, g.Step, a.Number, snapPost)
 		post, err := repo.Snapshot(ctx, ref, message)
 		if err != nil {
@@ -248,7 +335,30 @@ func (w Workspace) closeAborted(ctx context.Context, g Gate, a Attempt) (View, e
 }
 
 func (w Workspace) Comment(ctx context.Context, name, step, file string, line int, text string) (View, error) {
-	unlock, err := w.beginStep(ctx, name, step)
+	return w.comment(ctx, name, step, nil, file, line, text)
+}
+
+// CommentExpected добавляет комментарий только к показанной версии гейта.
+func (w Workspace) CommentExpected(
+	ctx context.Context,
+	name, step string,
+	expected ExpectedVersion,
+	file string,
+	line int,
+	text string,
+) (View, error) {
+	return w.comment(ctx, name, step, &expected, file, line, text)
+}
+
+func (w Workspace) comment(
+	ctx context.Context,
+	name, step string,
+	expected *ExpectedVersion,
+	file string,
+	line int,
+	text string,
+) (View, error) {
+	unlock, err := w.beginDecision(ctx, name, step, expected)
 	if err != nil {
 		return View{}, err
 	}
@@ -263,8 +373,9 @@ func (w Workspace) Comment(ctx context.Context, name, step, file string, line in
 		err = w.unknownStep(name, step, ErrNotPending)
 		return View{}, err
 	}
-	if attempt.State != StatePending {
-		return View{}, ErrNotPending
+	matchErr := matchAttempt(attempt, expected)
+	if matchErr != nil {
+		return View{}, matchErr
 	}
 	if !validFile(file) {
 		return View{}, ErrBadPath
@@ -338,17 +449,26 @@ func (w Workspace) acceptStarted(ctx context.Context, repo vcs.Repo, g Gate) (bo
 }
 
 func (w Workspace) Show(ctx context.Context, name, step string) (View, error) {
+	return w.showWith(ctx, name, step, w.read)
+}
+
+// ShowStored показывает записанный post, не опережая замену YAML при finish.
+func (w Workspace) ShowStored(ctx context.Context, name, step string) (View, error) {
+	return w.showWith(ctx, name, step, w.readStored)
+}
+
+func (w Workspace) showWith(ctx context.Context, name, step string, read gateReader) (View, error) {
 	if err := w.checkName(ctx, name); err != nil {
 		return View{}, err
 	}
 	if err := w.checkLinks(name); err != nil {
 		return View{}, err
 	}
-	if !validStep(step) {
+	if !model.ValidStep(step) {
 		steps := w.knownSteps(name)
 		return View{}, NotFoundError{Step: step, Steps: steps}
 	}
-	g, err := w.read(ctx, name, step)
+	g, err := read(ctx, name, step)
 	if err != nil {
 		return View{}, err
 	}
@@ -360,6 +480,14 @@ func (w Workspace) Show(ctx context.Context, name, step string) (View, error) {
 }
 
 func (w Workspace) List(ctx context.Context, names []string) ([]View, error) {
+	return w.listWith(ctx, names, w.read)
+}
+
+func (w Workspace) ListStored(ctx context.Context, names []string) ([]View, error) {
+	return w.listWith(ctx, names, w.readStored)
+}
+
+func (w Workspace) listWith(ctx context.Context, names []string, read gateReader) ([]View, error) {
 	if len(names) == 0 {
 		if err := w.checkDirs(gatesDir, worktreeDir); err != nil {
 			return nil, err
@@ -375,7 +503,7 @@ func (w Workspace) List(ctx context.Context, names []string) ([]View, error) {
 		if w.repo.CheckRefName(ctx, name) != nil {
 			continue
 		}
-		gates, err := w.gatesOf(ctx, name)
+		gates, err := w.gatesWith(ctx, name, read)
 		if err != nil {
 			return nil, err
 		}

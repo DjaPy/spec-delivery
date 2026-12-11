@@ -13,7 +13,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/djapy/workflow-sdd/internal/project"
+	"github.com/djapy/spec-delivery/internal/model"
+	"github.com/djapy/spec-delivery/internal/project"
 )
 
 const (
@@ -84,23 +85,36 @@ func (w Workspace) load(change, step string) (Gate, error) {
 	return g, nil
 }
 
+type gateReader func(context.Context, string, string) (Gate, error)
+
 func (w Workspace) read(ctx context.Context, change, step string) (Gate, error) {
+	return w.readWithPost(ctx, change, step, false)
+}
+
+func (w Workspace) readStored(ctx context.Context, change, step string) (Gate, error) {
+	return w.readWithPost(ctx, change, step, true)
+}
+
+func (w Workspace) readWithPost(ctx context.Context, change, step string, storedPost bool) (Gate, error) {
 	g, err := w.load(change, step)
 	if err != nil || len(g.Attempts) == 0 {
 		return g, err
 	}
-	prefix := refPrefix + change + slash + step + slash
+	prefix := w.snapshotPrefix() + change + slash + step + slash
 	refs, err := w.repo.Refs(ctx, prefix)
 	if err != nil {
 		return Gate{}, fmt.Errorf(stepErr, step, change, err)
 	}
 	for i, a := range g.Attempts {
-		resolved, missing := withRefs(change, step, a, refs)
+		resolved, missing := w.withRefs(change, step, a, refs)
 		if missing != "" {
 			file := filepath.Join(stepDir(change, step), gateFile)
 			problem := fmt.Errorf(attemptErr, a.Number, "нет снапшота "+missing)
 			corrupted := w.corrupt(file, problem)
 			return Gate{}, corrupted
+		}
+		if storedPost {
+			resolved.Post = a.Post
 		}
 		g.Attempts[i] = resolved
 	}
@@ -110,14 +124,14 @@ func (w Workspace) read(ctx context.Context, change, step string) (Gate, error) 
 // Post из ref берётся, только если попытка отмечает его снятым: ref остаётся от
 // прерванного finish и от прежнего гейта с тем же номером попытки. Post в файле,
 // который расходится с ref, — finish прервался после update-ref, и находки старые.
-func withRefs(change, step string, a Attempt, refs map[string]string) (resolved Attempt, missing string) {
+func (w Workspace) withRefs(change, step string, a Attempt, refs map[string]string) (resolved Attempt, missing string) {
 	kinds := []string{snapPre, snapIgnored, snapDirs}
 	if a.Post != "" {
 		kinds = append(kinds, snapPost)
 	}
 	found := make(map[string]string, len(kinds))
 	for _, kind := range kinds {
-		ref := snapshotRef(change, step, a.Number, kind)
+		ref := w.snapshotRef(change, step, a.Number, kind)
 		hash, ok := refs[ref]
 		if !ok {
 			return Attempt{}, ref
@@ -156,6 +170,10 @@ func (w Workspace) saveComments(change, step string, list []Comment) error {
 
 // Каталоги шагов, которые не могут быть шагом, пропускаются: их создал не sdd.
 func (w Workspace) gatesOf(ctx context.Context, change string) ([]Gate, error) {
+	return w.gatesWith(ctx, change, w.read)
+}
+
+func (w Workspace) gatesWith(ctx context.Context, change string, read gateReader) ([]Gate, error) {
 	if err := w.checkLinks(change); err != nil {
 		return nil, err
 	}
@@ -165,13 +183,13 @@ func (w Workspace) gatesOf(ctx context.Context, change string) ([]Gate, error) {
 	}
 	var gates []Gate
 	for _, step := range names {
-		if !validStep(step) {
+		if !model.ValidStep(step) {
 			continue
 		}
 		if err := w.checkDirs(stepDir(change, step)); err != nil {
 			return nil, err
 		}
-		g, err := w.read(ctx, change, step)
+		g, err := read(ctx, change, step)
 		if err != nil {
 			return nil, err
 		}
@@ -208,14 +226,25 @@ func (w Workspace) entries(dir string) ([]string, error) {
 // Нет файла — нет состояния: v остаётся как есть. Чтение идёт через корень
 // состояния с потолком размера: ссылка не уведёт за .sdd/, большой файл не съест память.
 func (w Workspace) readYAML(file string, v any) error {
+	err := w.readStateYAML(file, v)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (w Workspace) readStateYAML(file string, v any) error {
 	root, err := w.openState()
-	if err != nil || root == nil {
+	if err != nil {
 		return err
+	}
+	if root == nil {
+		return fs.ErrNotExist
 	}
 	defer root.Close()
 	data, err := project.ReadFile(root.FS(), filepath.ToSlash(file))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return fs.ErrNotExist
 	}
 	if err != nil {
 		return fmt.Errorf(stateDirErr, w.state, err)

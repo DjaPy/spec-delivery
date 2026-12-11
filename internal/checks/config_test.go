@@ -8,8 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/project"
+	"github.com/djapy/spec-delivery/internal/agents"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/project"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -53,6 +54,19 @@ func TestLoadConfig(t *testing.T) {
 			assert.Equal(t, tt.want, cfg)
 		})
 	}
+}
+
+func TestLoadReviewConfig(t *testing.T) {
+	data := []byte("review: {spec: {model: other}, code: {agent: pi}, tests: {agent: omp, model: test}}\n")
+
+	cfg, err := checks.Parse(data)
+
+	require.NoError(t, err)
+	assert.Equal(t, checks.ReviewConfig{
+		Spec:  checks.Reviewer{Model: "other"},
+		Code:  checks.Reviewer{Agent: agents.Pi},
+		Tests: checks.Reviewer{Agent: agents.OMP, Model: "test"},
+	}, cfg.Review)
 }
 
 func TestLoadConfigUnconfigured(t *testing.T) {
@@ -115,6 +129,15 @@ func TestLoadConfigCorrupt(t *testing.T) {
 		},
 		{name: "набор не список", yaml: "checks:\n  fast: lint\n", want: "строка 2: неверный тип значения"},
 		{name: "не YAML", yaml: "checks: [\n", want: "не разбирается как YAML"},
+		{
+			name: "неизвестное направление",
+			yaml: "review: {unknown: {}}",
+			want: "неизвестный ключ «unknown»",
+		},
+		{name: "повторное направление", yaml: "review: {spec: {}, spec: {}}", want: "неверное значение"},
+		{name: "неизвестный исполнитель", yaml: "review: {spec: {agent: other}}", want: "review.spec.agent"},
+		{name: "числовая модель", yaml: "review: {spec: {model: 42}}", want: "review.spec.model"},
+		{name: "null направление", yaml: "review: {spec: null}", want: "review.spec"},
 		{name: "второй документ", yaml: "checks: {}\n---\nchekcs: {}\n", want: "один документ"},
 		{
 			name: "числовая команда",

@@ -9,8 +9,8 @@ import (
 
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/gate"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/gate"
 )
 
 const (

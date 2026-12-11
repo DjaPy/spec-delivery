@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/mdscan"
-	"github.com/djapy/workflow-sdd/internal/model"
+	"github.com/djapy/spec-delivery/internal/mdscan"
+	"github.com/djapy/spec-delivery/internal/model"
 )
 
 func TestParse(t *testing.T) {

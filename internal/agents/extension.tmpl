@@ -1,0 +1,28 @@
+import { spawnSync } from "node:child_process";
+
+const [sdd, ...args] = {{.}};
+const failed = { block: true, reason: "Не удалось проверить действие исполнителя" };
+
+{{template "normalize" .}}
+
+export default function register(agent) {
+  agent.on("tool_call", (event, ctx) => {
+    try {
+      const [tool, input] = normalize(event.toolName, event.input ?? {});
+      const checked = spawnSync(sdd, args, {
+        input: JSON.stringify({ schema: 1, tool, cwd: ctx.cwd, input }),
+        encoding: "utf8", timeout: 5000, maxBuffer: 8192,
+      });
+      if (checked.error || checked.status !== 0) return failed;
+      const answer = JSON.parse(checked.stdout);
+      if (answer.schema !== 1 || typeof answer.message !== "string") return failed;
+      if (answer.decision === "allow") return undefined;
+      if (answer.decision === "deny") return { block: true, reason: answer.message };
+      if (answer.decision === "ask")
+        return { block: true, reason: "Требуется решение человека: " + answer.message };
+    } catch {
+      return failed;
+    }
+    return failed;
+  });
+}

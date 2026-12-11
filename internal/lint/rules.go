@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/djapy/workflow-sdd/internal/change"
-	"github.com/djapy/workflow-sdd/internal/mdscan"
-	"github.com/djapy/workflow-sdd/internal/model"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/tasksmd"
+	"github.com/djapy/spec-delivery/internal/change"
+	"github.com/djapy/spec-delivery/internal/mdscan"
+	"github.com/djapy/spec-delivery/internal/model"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/tasksmd"
 )
 
 const (
@@ -35,8 +35,6 @@ const (
 	RuleEmptySection        = "empty-section"
 	RuleSectionOrder        = "section-order"
 )
-
-const rerunItem = "re-run review on fixes"
 
 var rules = []rule{
 	{RuleUnreadable, LevelError, unreadable},
@@ -235,7 +233,7 @@ func fixesMissingRerun(a artifacts) []hit {
 			Message: "в разделе нет пункта «Re-run review on fixes»",
 		}}
 	}
-	if !strings.HasSuffix(strings.ToLower(last.text), rerunItem) {
+	if !tasksmd.IsReviewRepeat(last.text) {
 		return []hit{{
 			File:    a.tasks.path,
 			Line:    last.line,

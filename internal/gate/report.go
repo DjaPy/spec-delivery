@@ -9,13 +9,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/vcs"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 const (
-	reportErr  = "отчёт %s: %w"
-	timePrefix = "- время: "
+	reportErr        = "отчёт %s: %w"
+	timePrefix       = "- время: "
+	stepPrefix       = "- шаг: "
+	attemptSeparator = "`, попытка "
+	stateSeparator   = " — "
+	snapshotsPrefix  = "- снапшоты: "
+	snapshotSep      = "` → `"
+	filesPrefix      = "- изменено файлов: "
 )
 
 const reportHeader = "# Report\n\n" +
@@ -149,12 +155,12 @@ func stableEntry(entry string, compareReason bool) ([]string, bool) {
 func writeEntry(b *strings.Builder, v View) {
 	a := v.Attempt
 	heading := oneLine(v.Gate.Heading)
-	fmt.Fprintf(b, "\n## %s — %s\n\n", heading, a.State)
-	fmt.Fprintf(b, "- шаг: `%s`, попытка %d\n", v.Gate.Step, a.Number)
+	fmt.Fprintf(b, "\n## %s%s%s\n\n", heading, stateSeparator, a.State)
+	fmt.Fprintf(b, "%s`%s%s%d\n", stepPrefix, v.Gate.Step, attemptSeparator, a.Number)
 	decided := a.Decided.Format(time.RFC3339)
 	b.WriteString(timePrefix + decided + lineBreak)
-	fmt.Fprintf(b, "- снапшоты: `%s` → `%s`\n", ShortHash(a.Pre), ShortHash(a.Post))
-	fmt.Fprintf(b, "- изменено файлов: %d\n", len(v.Files))
+	fmt.Fprintf(b, "%s`%s%s%s`\n", snapshotsPrefix, ShortHash(a.Pre), snapshotSep, ShortHash(a.Post))
+	fmt.Fprintf(b, "%s%d\n", filesPrefix, len(v.Files))
 	result := string(v.Checks.Fast)
 	if v.Checks.Fast == checks.StateUnchecked {
 		result = "не проверено"

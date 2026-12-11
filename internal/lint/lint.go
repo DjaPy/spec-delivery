@@ -3,15 +3,16 @@ package lint
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
 
-	"github.com/djapy/workflow-sdd/internal/change"
-	"github.com/djapy/workflow-sdd/internal/mdscan"
-	"github.com/djapy/workflow-sdd/internal/model"
-	"github.com/djapy/workflow-sdd/internal/project"
-	"github.com/djapy/workflow-sdd/internal/tasksmd"
+	"github.com/djapy/spec-delivery/internal/change"
+	"github.com/djapy/spec-delivery/internal/mdscan"
+	"github.com/djapy/spec-delivery/internal/model"
+	"github.com/djapy/spec-delivery/internal/project"
+	"github.com/djapy/spec-delivery/internal/tasksmd"
 )
 
 type Level string
@@ -97,7 +98,23 @@ type proposalFile struct {
 }
 
 func Check(fsys fs.FS, name string) []Finding {
-	a := artifacts{name: name, tasks: loadTasks(fsys, name), proposal: loadProposal(fsys, name)}
+	findings := CheckFiles(name, fileReader(fsys))
+	return findings
+}
+
+func fileReader(fsys fs.FS) func(string) ([]byte, error) {
+	return func(file string) ([]byte, error) {
+		data, err := project.ReadFile(fsys, file)
+		if err != nil {
+			return nil, fmt.Errorf("прочитать артефакт: %w", err)
+		}
+		return data, nil
+	}
+}
+
+// CheckFiles применяет те же правила к документам из коммита до создания рабочей копии.
+func CheckFiles(name string, reader func(string) ([]byte, error)) []Finding {
+	a := artifacts{name: name, tasks: loadTasks(reader, name), proposal: loadProposal(reader, name)}
 
 	var findings []Finding
 	for _, r := range rules {
@@ -132,10 +149,10 @@ type source struct {
 
 // Отсутствие файла отличается от пустого файла флагом, а не пустотой data:
 // пустой tasks.md — это change без задач, а не change без файла.
-func read(fsys fs.FS, name, file string) source {
+func read(reader func(string) ([]byte, error), name, file string) source {
 	src := source{path: project.ArtifactPath(name, file)}
 
-	data, err := project.ReadFile(fsys, src.path)
+	data, err := reader(src.path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -146,8 +163,8 @@ func read(fsys fs.FS, name, file string) source {
 	return src
 }
 
-func loadTasks(fsys fs.FS, name string) tasksFile {
-	src := read(fsys, name, change.TasksFile)
+func loadTasks(reader func(string) ([]byte, error), name string) tasksFile {
+	src := read(reader, name, change.TasksFile)
 	f := tasksFile{path: src.path, exists: src.exists, readErr: src.err}
 	if !src.exists {
 		return f
@@ -174,8 +191,8 @@ func taskLike(l mdscan.Line) bool {
 	return !skipped(l) && (counted(l) || tasksmd.LooksLikeCheckbox(l.Text))
 }
 
-func loadProposal(fsys fs.FS, name string) proposalFile {
-	src := read(fsys, name, change.ProposalFile)
+func loadProposal(reader func(string) ([]byte, error), name string) proposalFile {
+	src := read(reader, name, change.ProposalFile)
 	f := proposalFile{path: src.path, exists: src.exists, readErr: src.err}
 	if !src.exists {
 		return f

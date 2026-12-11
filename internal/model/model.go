@@ -151,6 +151,31 @@ func ClassifyHeading(heading string) (kind Kind, number int) {
 	return KindUnclassified, 0
 }
 
+func StepID(kind Kind, number int) string {
+	switch kind {
+	case KindImpl:
+		id := strconv.Itoa(number)
+		return id
+	case KindReview, KindFixes:
+		return string(kind)
+	default:
+		return ""
+	}
+}
+
+// Идентификатор шага используется и как часть пути и ссылки Git.
+func ValidStep(step string) bool {
+	if step == string(KindReview) || step == string(KindFixes) {
+		return true
+	}
+	n, err := strconv.Atoi(step)
+	if err != nil || n <= 0 {
+		return false
+	}
+	canonical := strconv.Itoa(n)
+	return canonical == step
+}
+
 func CountsFor(sections []Section, kinds ...Kind) Counts {
 	var c Counts
 	for _, s := range sections {

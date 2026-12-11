@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/djapy/workflow-sdd/internal/checks"
-	"github.com/djapy/workflow-sdd/internal/gate"
+	"github.com/djapy/spec-delivery/internal/checks"
+	"github.com/djapy/spec-delivery/internal/gate"
 )
 
 type checkResult struct {

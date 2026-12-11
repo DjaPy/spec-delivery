@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/djapy/workflow-sdd/internal/cliout"
+	"github.com/djapy/spec-delivery/internal/cliout"
 )
 
 func TestLintFindingsAndExitCodes(t *testing.T) {
