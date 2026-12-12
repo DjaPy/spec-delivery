@@ -104,7 +104,7 @@ func (r Repo) Snapshot(ctx context.Context, ref, message string) (string, error)
 		return empty, err
 	}
 	commit := strings.TrimSpace(string(out))
-	if _, err := r.output(ctx, nil, CmdUpdateRef, ref, commit); err != nil {
+	if err := r.updateDirectRef(ctx, ref, commit); err != nil {
 		return empty, err
 	}
 	return commit, nil
@@ -221,8 +221,7 @@ func (r Repo) saveList(ctx context.Context, ref string, names []string) error {
 		return err
 	}
 	blob := strings.TrimSpace(string(out))
-	_, err = r.output(ctx, nil, CmdUpdateRef, ref, blob)
-	return err
+	return r.updateDirectRef(ctx, ref, blob)
 }
 
 func (r Repo) LoadUntracked(ctx context.Context, ignoredBlob, dirsBlob string) (Untracked, error) {

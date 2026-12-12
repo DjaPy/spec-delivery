@@ -31,11 +31,20 @@ const { Peer } = await import('@deepseek-ai/dsh-client-connection');
 const { PanelRemote } = await import('../index.js');
 const { TYPERT, serviceKey } = await import('@workflow-sdd/dsh-panel/typert');
 
-function testHandle(protocol = 1, holdInitialize) {
+function testHandle(protocol = 2, holdInitialize) {
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   const ended = Promise.withResolvers();
   const root = '/fixture';
-  const methods = ['status', 'feature/status', 'gate/list', 'run/list'];
+  const methods = ['project/context', 'status', 'feature/status', 'gate/list', 'run/list'];
+  const scopeId = 'fixture-scope';
+  const results = {
+    initialize: { protocol, root, methods },
+    'project/context': { root, gitRoot: root, projectPath: '.', scopeId },
+    status: { schema: 1, root, changes: [] },
+    'feature/status': { schema: 1, root, features: [] },
+    'gate/list': { schema: 1, root, scopeId, gates: [] },
+    'run/list': { schema: 1, scopeId, runs: [] },
+  };
   stdin.on('data', frame => {
     const separator = frame.indexOf('\r\n\r\n');
     const request = JSON.parse(frame.subarray(separator + 4));
@@ -43,7 +52,7 @@ function testHandle(protocol = 1, holdInitialize) {
       holdInitialize();
       return;
     }
-    const result = request.method === 'initialize' ? { protocol, root, methods } : { schema: 1, root };
+    const result = results[request.method] ?? { schema: 1, root };
     const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
     stdout.write(Buffer.concat([Buffer.from(`Content-Length: ${payload.length}\r\n\r\n`), payload]));
   });
@@ -77,7 +86,7 @@ async function mountGateway(t, { targets, executable, subprocess, confine }) {
     session.snapshotEvents().findLast(event => event.type === 'working-directory/change')?.data.cwd ?? session.header.cwd
   ) });
   ctx.provide('sandboxPolicy', { resolve: ({ session }) => ({
-    mode: targets[session.id].mode, workspaceRoot: targets[session.id].cwd,
+    mode: targets[session.id].mode, workspaceRoot: targets[session.id].workspaceRoot ?? targets[session.id].cwd,
   }) });
   ctx.provide('sandbox', { confine });
   ctx.provide('subprocess', subprocess);
@@ -138,7 +147,22 @@ test('реальный шлюз DSH: владелец получает обзо�
   await iterator.return();
   assert.deepEqual(calls[0].argv, ['sandbox', '/fixture/sdd', 'serve', '--stdio']);
 
-  // Use the real Client Remote over an in-process carrier, without touching the working profile.
+  const browser = await mountClientRemote({ ctx, mounted, owner });
+  assert.equal(browser.registration.kind, 'workflow-sdd');
+  assert.equal(browser.body.spec.key, browser.registration.id);
+  const overview = await browser.remote.overview(agent.id);
+  assert.equal(overview.ok, true);
+  assert.equal(overview.value.root, '/fixture');
+  const detail = await browser.remote.readChange(agent.id, 'demo');
+  assert.equal(detail.ok, true);
+  assert.equal(detail.value.schema, 1);
+  await browser.widget.dispose();
+  assert.equal(browser.registration, undefined);
+  assert.equal(browser.remote, undefined);
+});
+
+// Use the real Client Remote over an in-process carrier, without touching the working profile.
+async function mountClientRemote({ ctx, mounted, owner }) {
   const client = new Context();
   const clientRegistry = client.plugin(TypertRegistry);
   await clientRegistry;
@@ -172,18 +196,9 @@ test('реальный шлюз DSH: владелец получает обзо�
   const widget = client.plugin(web);
   await widget;
   mounted.push(widget);
-  assert.equal(registration.kind, 'workflow-sdd');
-  assert.equal(body.spec.key, registration.id);
-  const overview = await client.remote[serviceKey].overview(agent.id);
-  assert.equal(overview.ok, true);
-  assert.equal(overview.value.root, '/fixture');
-  const detail = await client.remote[serviceKey].readChange(agent.id, 'demo');
-  assert.equal(detail.ok, true);
-  assert.equal(detail.value.schema, 1);
-  await widget.dispose();
-  assert.equal(registration, undefined);
-  assert.equal(client.remote[serviceKey], undefined);
-});
+  return { widget, get registration() { return registration; }, get body() { return body; },
+    get remote() { return client.remote[serviceKey]; } };
+}
 
 test('шлюз DSH передаёт причину таймаута initialize и позволяет переподключиться', { timeout: 5_000 }, async t => {
   const clock = new AbortController();
@@ -196,7 +211,7 @@ test('шлюз DSH передаёт причину таймаута initialize �
     confine: async argv => ({ argv, enforcement: 'full' }),
     subprocess: {
       resolveExecutable: async () => '/fixture/sdd',
-      spawn: () => testHandle(1, spawned++ === 0 ? requested.resolve : undefined),
+      spawn: () => testHandle(2, spawned++ === 0 ? requested.resolve : undefined),
     },
   });
   const stream = await watch('current');
@@ -215,7 +230,7 @@ test('несовместимый протокол не отдаёт обзор �
   const { invoke } = await mountGateway(t, {
     targets: { current: { cwd: '/fixture', mode: 'workspace-write' } }, executable: 'sdd',
     confine: async argv => ({ argv, enforcement: 'full' }),
-    subprocess: { resolveExecutable: async () => '/fixture/sdd', spawn: () => testHandle(2) },
+    subprocess: { resolveExecutable: async () => '/fixture/sdd', spawn: () => testHandle(1) },
   });
   await assert.rejects(invoke('overview', 'current'), { code: 'sdd-panel/protocol-version' });
   await assert.rejects(invoke('run', 'current', {
@@ -229,7 +244,8 @@ async function liveGateway(t, fixture, targets) {
     // The gateway and child sdd are real, but the platform Sandbox may not be available.
     // This fixture verifies that the policy is passed through, not that the OS enforces it.
     confine: async (argv, policy) => {
-      assert.ok(Object.values(targets).some(target => target.cwd === policy.workspaceRoot && target.mode === policy.mode));
+      assert.equal(policy.additionalWritableRoots, undefined);
+      assert.ok(Object.values(targets).some(target => (target.workspaceRoot ?? target.cwd) === policy.workspaceRoot && target.mode === policy.mode));
       return { argv, enforcement: 'full' };
     },
   });
@@ -298,6 +314,7 @@ test('реальный sdd: из реестра к шагу и конфликт�
   const run = (id = 'first', args = input, peer) => invoke('run', id, { generation, input: args }, peer);
   await assert.rejects(run('second'), { code: 'sdd-panel/stale-generation' });
   await assert.rejects(run('first', { ...input, argv: ['/bin/false'] }), { code: 'gateway/input-invalid' });
+  await assert.rejects(run('first', { ...input, scopeId: 'foreign' }), { code: 'gateway/input-invalid' });
   await assert.rejects(run('first', input, makePeer('guest')), { code: 'remote-access/denied' });
   await assert.rejects(run('obsolete'), { code: 'sdd-panel/session-unavailable' });
   await assert.rejects(run('first', input, makePeer('owner', 'none')), { code: 'sdd-panel/access-denied' });
@@ -392,6 +409,160 @@ test('реальный sdd: из реестра к шагу и конфликт�
   assert.deepEqual(await second.json('feature', 'status'), other.features);
   await reconnected.return();
   await otherStream.return();
+});
+
+test('реальный sdd: обычный проект сохраняет комментарий, доработку и откат в отдельных попытках', { timeout: 30_000 }, async t => {
+  const fixture = await liveFixture(t);
+  const project = await fixture.project('root-operations');
+  const { root, worktree, change } = project;
+  const { invoke, watch } = await liveGateway(t, fixture, { current: { cwd: root, mode: 'workspace-write' } });
+  assert.deepEqual(await invoke('readChange', 'current', { change }), await project.json('status', change));
+  const stream = await watch('current');
+  t.after(() => stream.return());
+  const overview = (await stream.next()).value;
+  assert.deepEqual([overview.root, overview.gitRoot, overview.writable], [root, root, true]);
+  const { generation } = overview;
+  const step = '1';
+  const start = () => invoke('run', 'current', { generation, input: { change, step, agent: 'pi' } });
+  const decide = (gate, fields) => invoke('decide', 'current', { generation, input: { ...versionOf(gate), ...fields } });
+  const readGate = async () => getGate(await invoke('readGate', 'current', { change, step }));
+  await fixture.release();
+
+  const firstRun = (await start()).run.run;
+  const firstGate = await readGate();
+  assert.equal(firstRun.checks.fast.state, 'passed');
+  assert.deepEqual([firstGate.attempt, firstGate.state, firstGate.post], [1, 'pending', firstRun.post]);
+  assert.equal(firstGate.checks.fast, 'passed');
+  const comment = { action: 'comment', file: 'a.txt', line: 1, text: '  Уточнить\nрезультат  ' };
+  const receipt = getGate(await decide(firstGate, comment));
+  const commented = await readGate();
+  assert.deepEqual(receipt, commented);
+  assert.deepEqual(versionOf(commented), versionOf(firstGate));
+  assert.deepEqual(commented.comments.at(-1), { file: comment.file, line: comment.line, text: 'Уточнить результат', from: null });
+  const refined = getGate(await decide(commented, { action: 'refine', kind: 'code' }));
+  assert.equal(refined.attempt, 1);
+  assert.equal(refined.state, 'refined');
+  await assert.rejects(readFile(join(worktree, 'a.txt')), { code: 'ENOENT' });
+
+  const secondRun = (await start()).run.run;
+  const secondGate = await readGate();
+  assert.notEqual(secondRun.id, firstRun.id);
+  assert.deepEqual([secondGate.attempt, secondGate.state, secondGate.post], [2, 'pending', secondRun.post]);
+  assert.equal(secondGate.checks.fast, 'passed');
+  const rolledBack = getGate(await decide(secondGate, { action: 'rollback' }));
+  assert.deepEqual([rolledBack.attempt, rolledBack.state], [2, 'rolled-back']);
+  await assert.rejects(readFile(join(worktree, 'a.txt')), { code: 'ENOENT' });
+  await stream.return();
+
+  const reopened = await watch('current');
+  t.after(() => reopened.return());
+  const current = (await reopened.next()).value;
+  assert.notEqual(current.generation, generation);
+  assert.deepEqual(current.runs.runs.map(run => run.id).sort(), [firstRun.id, secondRun.id].sort());
+  for (const run of [firstRun, secondRun]) {
+    const { run: saved } = await invoke('readRun', 'current', { id: run.id });
+    assert.deepEqual([saved.attempt, saved.post, saved.checks.fast.state], [run.attempt, run.post, 'passed']);
+  }
+  assert.equal((await readGate()).state, 'rolled-back');
+  assert.equal(await fixture.executions(), 2);
+  await reopened.return();
+});
+
+test('реальный apply без открытых шагов подтверждает успешный полный прогон', { timeout: 20_000 }, async t => {
+  const fixture = await liveFixture(t);
+  const { root, change, json } = await fixture.project('full-checks', { complete: true });
+  const { invoke, watch } = await liveGateway(t, fixture, { current: { cwd: root, mode: 'workspace-write' } });
+  const stream = await watch('current');
+  t.after(() => stream.return());
+  const { value: { generation } } = await stream.next();
+  const result = await invoke('run', 'current', { generation, input: { change, agent: 'pi' } });
+  const { sddCode, run: { run } } = result;
+  assert.deepEqual([sddCode, run.state, run.phase, run.step, run.attempt, run.gatePending, run.checks.full.state],
+    [0, 'complete', 'done', null, null, false, 'passed']);
+  assert.deepEqual(result.run, await json('run', 'show', run.id));
+  assert.equal(await fixture.executions(), 0);
+  await stream.return();
+});
+
+test('реальные Host и Client Remote читают сохранённые цепочки обычного проекта', { timeout: 100_000 }, async t => {
+  const fixture = await liveFixture(t);
+  const project = await fixture.historyProject('root-chains');
+  const { root, history } = project;
+  const gateway = await liveGateway(t, fixture, { current: { cwd: root, mode: 'read-only' } });
+  const browser = await mountClientRemote(gateway);
+  const overview = await browser.remote.overview('current');
+  assert.equal(overview.ok, true);
+  const { value } = overview;
+  assert.deepEqual([value.root, value.gitRoot, value.writable, value.issues], [root, root, false, []]);
+  const listed = value.runs.runs.filter(run => run.kind === 'chain');
+  assert.deepEqual(listed.map(run => run.id).sort(), history.chains.map(run => run.id).sort());
+  for (const { id, address } of history.chains) {
+    const result = await browser.remote.readRun('current', id);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.value, await project.json('run', 'show', id));
+    const [chain] = result.value.chains;
+    assert.deepEqual([chain.id, chain.address, chain.state], [id, address, 'pending']);
+    const [feature] = address.split('/');
+    assert.deepEqual(chain.links.map(link => [link.change, link.decision]), [[`${feature}-first`, null], [`${feature}-second`, null]]);
+    assert.ok(chain.links.every(link => link.commit));
+  }
+  assert.equal(await fixture.executions(), 0);
+});
+
+test('реальный sdd: вложенные проекты сохраняют разные гейты, а diff охватывает весь worktree', { timeout: 40_000 }, async t => {
+  const fixture = await liveFixture(t);
+  const { gitRoot, messages, feed } = await fixture.monorepo();
+  const targets = {
+    messages: { cwd: messages.root, mode: 'workspace-write', workspaceRoot: gitRoot },
+    feed: { cwd: feed.root, mode: 'workspace-write', workspaceRoot: gitRoot },
+    restricted: { cwd: messages.root, mode: 'workspace-write' },
+  };
+  const { invoke, watch } = await liveGateway(t, fixture, targets);
+  const streams = await Promise.all(Object.keys(targets).map(id => watch(id)));
+  t.after(async () => { await Promise.all(streams.map(stream => stream.return())); });
+  const [main, neighbor, restricted] = await Promise.all(streams.map(async stream => (await stream.next()).value));
+  assert.deepEqual([main.root, neighbor.root, restricted.root], [messages.root, feed.root, messages.root]);
+  assert.deepEqual([main.gitRoot, neighbor.gitRoot, restricted.gitRoot], [gitRoot, gitRoot, gitRoot]);
+  assert.deepEqual([main.writable, neighbor.writable, restricted.writable], [true, true, false]);
+  const writeIssue = restricted.issues.find(issue => issue.part === 'write');
+  assert.equal(writeIssue.code, 'sandbox-write-blocked');
+  assert.ok(writeIssue.message.includes(gitRoot));
+  assert.ok(writeIssue.message.includes(messages.root));
+  assert.equal(restricted.features.features[0].name, messages.feature);
+  assert.deepEqual(restricted.gates.gates, []);
+
+  const input = { change: 'search', step: '1', agent: 'pi' };
+  const start = (id, { generation }) => invoke('run', id, { generation, input });
+  await assert.rejects(start('restricted', restricted), { code: 'sdd-panel/sandbox-write-blocked' });
+  assert.ok(fixture.processes.every(proc => !proc.requests('step/run')));
+  await fixture.release();
+  const pendingFeed = await start('feed', neighbor);
+  const pendingMessages = await start('messages', main);
+  assert.equal(pendingMessages.sddCode, 16);
+  assert.equal(pendingFeed.sddCode, 16);
+  assert.equal(Object.hasOwn(pendingMessages, 'scopeId'), false);
+  assert.notEqual(pendingMessages.run.run.id, pendingFeed.run.run.id);
+
+  const readGate = async id => getGate(await invoke('readGate', id, { change: input.change, step: input.step }));
+  const shown = await readGate('messages');
+  const feedGate = await readGate('feed');
+  assert.equal(shown.post, pendingMessages.run.run.post);
+  assert.deepEqual(shown.files.map(file => file.path).sort(), ['libs/shared.txt', 'projects/feed/identity.txt', 'projects/messages/a.txt']);
+  assert.deepEqual(feedGate.files.map(file => file.path), ['projects/feed/a.txt']);
+  await assert.rejects(invoke('readRun', 'feed', { id: pendingMessages.run.run.id }), { code: 'sdd-panel/operation-failed' });
+  const decision = { input: { action: 'accept', ...versionOf(shown) } };
+  await assert.rejects(invoke('decide', 'restricted', { ...decision, generation: restricted.generation }), { code: 'sdd-panel/sandbox-write-blocked' });
+  const accepted = getGate(await invoke('decide', 'messages', { ...decision, generation: main.generation }));
+  assert.equal(accepted.state, 'accepted');
+  assert.deepEqual(accepted.files, shown.files);
+  assert.deepEqual(await readGate('feed'), feedGate);
+  assert.equal(await readFile(join(feed.worktreeProject, 'identity.txt'), 'utf8'), 'feed\n');
+  assert.equal(await readFile(join(feed.root, 'identity.txt'), 'utf8'), 'feed\n');
+  assert.match(await readFile(join(messages.worktree, 'projects', 'feed', 'identity.txt'), 'utf8'), /правка соседа/);
+  assert.match(await readFile(messages.reportPath, 'utf8'), /accepted/);
+  await assert.rejects(readFile(feed.reportPath), { code: 'ENOENT' });
+  assert.equal(await fixture.executions(), 2);
+  assert.ok(fixture.processes.every(proc => proc.requests('step/run') <= 1 && proc.requests('gate/accept') <= 1));
 });
 
 test('реальный sdd: смена каталога той же сессии закрывает старый процесс и меняет корень', { timeout: 30_000 }, async t => {

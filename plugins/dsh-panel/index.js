@@ -95,7 +95,8 @@ function remoteFailure(error, signal) {
   if (typeof error?.code === 'number') {
     details.rpcCode = error.code;
     if (Number.isSafeInteger(error.data?.sddCode)) details.sddCode = error.data.sddCode;
-    code = new Map([[-32001, 'gate-conflict'], [-32002, 'not-initialized'], [-32003, 'busy'], [-32602, 'invalid-params']])
+    code = new Map([[-32001, 'gate-conflict'], [-32002, 'not-initialized'], [-32003, 'busy'],
+      [-32004, 'scope-unavailable'], [-32005, 'scope-conflict'], [-32602, 'invalid-params']])
       .get(error.code) ?? 'operation-failed';
   }
   return new RemoteError(`sdd-panel/${code}`, error?.message ?? 'Не удалось подключиться к SDD.', details);

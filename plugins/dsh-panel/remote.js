@@ -13,6 +13,7 @@ const overview = {
   mode: 'strict', typeSymbol: `${packageId}#Overview`,
   create: () => z.strictObject({
     root: z.string(),
+    gitRoot: z.string().nullable(),
     generation: z.uuid(),
     writable: z.boolean(),
     changes: z.json().nullable(),

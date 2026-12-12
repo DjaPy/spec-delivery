@@ -38,8 +38,8 @@ func (r Repo) ChangeWorktree(ctx context.Context, change, dir, required string) 
 	if err := r.CheckRefName(ctx, change); err != nil {
 		return Worktree{}, err
 	}
-	ref := BranchRef(change)
-	wt := Worktree{Path: dir, Branch: Branch(change)}
+	ref := r.ChangeBranchRef(change)
+	wt := Worktree{Path: dir, Branch: r.ChangeBranch(change)}
 
 	trees, err := r.worktrees(ctx)
 	if err != nil {
@@ -47,19 +47,18 @@ func (r Repo) ChangeWorktree(ctx context.Context, change, dir, required string) 
 	}
 	for _, t := range trees {
 		if samePath(t.path, dir) {
-			return reuse(wt)
+			return wt, r.checkChangeWorktree(ctx, dir, ref)
 		}
 		if t.branch == ref {
 			return Worktree{}, ErrBranchBusy
 		}
 	}
 
-	base, err := r.ChangeBase(ctx, change)
+	base, err := r.changeBase(ctx, change)
 	if err != nil {
 		return Worktree{}, err
 	}
-	exists := base == ref
-	committed, err := r.HasFile(ctx, base, required)
+	committed, err := r.HasFile(ctx, base.commit, required)
 	if err != nil {
 		return Worktree{}, err
 	}
@@ -68,33 +67,62 @@ func (r Repo) ChangeWorktree(ctx context.Context, change, dir, required string) 
 	}
 
 	args := []string{CmdWorktree, cmdAdd, flagQuiet, dir, wt.Branch}
-	if !exists {
-		args = []string{CmdWorktree, cmdAdd, flagQuiet, flagBranch, wt.Branch, dir, headRev}
+	if !base.exists {
+		args = []string{CmdWorktree, cmdAdd, flagQuiet, flagBranch, wt.Branch, dir, base.commit}
 	}
 	if _, err := r.output(ctx, nil, args...); err != nil {
+		return Worktree{}, err
+	}
+	if err := r.checkChangeWorktree(ctx, dir, ref); err != nil {
 		return Worktree{}, err
 	}
 	wt.Created = true
 	return wt, nil
 }
 
-func (r Repo) ChangeBase(ctx context.Context, change string) (string, error) {
-	ref := BranchRef(change)
-	exists, err := r.refExists(ctx, ref)
+func (r Repo) checkChangeWorktree(ctx context.Context, dir, ref string) error {
+	wt, err := r.Worktree(ctx, dir)
 	if err != nil {
-		return empty, err
+		return err
 	}
-	if exists {
-		return ref, nil
+	matches, err := wt.OnBranch(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return fmt.Errorf("%w: %s", ErrWrongWorktreeBranch, ref)
+	}
+	return nil
+}
+
+type changeBase struct {
+	commit string
+	exists bool
+}
+
+func (r Repo) changeBase(ctx context.Context, change string) (changeBase, error) {
+	ref := r.ChangeBranchRef(change)
+	tip, err := r.RefTip(ctx, ref)
+	if err != nil {
+		return changeBase{}, err
+	}
+	if tip != empty {
+		return changeBase{commit: tip, exists: true}, nil
 	}
 	hasHead, err := r.refExists(ctx, headRev)
 	if err != nil {
-		return empty, err
+		return changeBase{}, err
 	}
 	if !hasHead {
-		return empty, ErrNoHead
+		return changeBase{}, ErrNoHead
 	}
-	return headRev, nil
+	head, err := r.ResolveCommit(ctx, headRev)
+	return changeBase{commit: head}, err
+}
+
+func (r Repo) ChangeBase(ctx context.Context, change string) (string, error) {
+	base, err := r.changeBase(ctx, change)
+	return base.commit, err
 }
 
 // ChangeBaseTree resolves the tree a new worktree will start from.
@@ -119,7 +147,11 @@ func (r Repo) Worktree(ctx context.Context, dir string) (Repo, error) {
 	if err != nil {
 		return Repo{}, err
 	}
-	admin := filepath.Join(strings.TrimSpace(string(out)), worktreesDir)
+	common, err := physicalGitPath(strings.TrimSuffix(string(out), lineSep))
+	if err != nil {
+		return Repo{}, err
+	}
+	admin := filepath.Join(common, worktreesDir)
 	root, err := os.OpenRoot(admin)
 	if err != nil {
 		return Repo{}, ErrUnlinkedWorktree
@@ -149,22 +181,30 @@ func (r Repo) Worktree(ctx context.Context, dir string) (Repo, error) {
 		if swapErr := checkGitFile(dir, gitDir); swapErr != nil {
 			return Repo{}, swapErr
 		}
-		wt := Repo{bin: r.bin, dir: dir, env: []string{envGitDir + gitDir, envWorkTree + dir}, config: r.config}
-		return wt, nil
+		return r.verifyWorktreeCommonDir(ctx, dir, gitDir, common)
 	}
 	return Repo{}, ErrUnlinkedWorktree
 }
 
-func (r Repo) OnBranch(ctx context.Context, branch string) (bool, error) {
-	out, err := r.output(ctx, nil, cmdSymbolicRef, flagQuiet, headRev)
-	gitErr, ok := errors.AsType[Error](err)
-	if ok && gitErr.Stderr == empty {
-		return false, nil
-	}
+func (r Repo) verifyWorktreeCommonDir(ctx context.Context, dir, gitDir, common string) (Repo, error) {
+	wt := r.bindCheckout(dir, gitDir)
+	identity, err := wt.checkoutIdentity(ctx)
 	if err != nil {
+		return Repo{}, fmt.Errorf("сверить служебный каталог рабочей копии: %w", err)
+	}
+	if identity.commonDir != common || identity.commonDir == identity.gitDir {
+		return Repo{}, ErrSwappedGit
+	}
+	return wt, nil
+}
+
+func (r Repo) OnBranch(ctx context.Context, branch string) (bool, error) {
+	target, err := r.symbolicTarget(ctx, headRev)
+	if err != nil || target == empty || target != branch {
 		return false, err
 	}
-	return strings.TrimSpace(string(out)) == branch, nil
+	tip, err := r.RefTip(ctx, branch)
+	return tip != empty, err
 }
 
 func checkGitFile(dir, gitDir string) error {

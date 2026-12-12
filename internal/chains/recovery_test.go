@@ -15,7 +15,6 @@ import (
 
 	"github.com/djapy/spec-delivery/internal/agents"
 	"github.com/djapy/spec-delivery/internal/gate"
-	"github.com/djapy/spec-delivery/internal/vcs"
 	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
@@ -27,7 +26,7 @@ func reservedSession(t *testing.T, root string, addr Address) session {
 	require.NoError(t, err)
 	settings := Settings{Agent: agents.Pi, Timeout: time.Second}
 	record := newRecord(prepared, settings)
-	run := session{service: service, record: record, repo: prepared.Repo, key: chainKey(prepared.Prefix, addr)}
+	run := session{service: service, record: record, repo: service.ws.ChainRepository(), key: chainKey(addr)}
 	return run
 }
 
@@ -37,7 +36,7 @@ func TestChainLocalLockAcrossProcesses(t *testing.T) {
 	if root := os.Getenv(childRoot); root != "" {
 		ws, err := gate.Open(t.Context(), root)
 		require.NoError(t, err)
-		_, err = ws.ChainRunLock(chainKey("", addr))
+		_, err = ws.ChainRunLock(chainKey(addr))
 		require.ErrorIs(t, err, gate.ErrBusy)
 		return
 	}
@@ -98,7 +97,7 @@ func TestChainOriginHasOneWinnerAndReconciles(t *testing.T) {
 		err error
 	}
 	results := make(chan attempt, 2)
-	ref := vcs.ChainBranch(a.key)
+	ref := a.repo.ChainBranch(a.key)
 	for _, candidate := range []*session{&a, &b} {
 		go func() {
 			err := candidate.repo.PublishChain(t.Context(), ref, candidate.record.ClaimFrom, candidate.record.ClaimTo)
@@ -150,7 +149,7 @@ func TestChainOriginUnreadableStopsBeforeWorktree(t *testing.T) {
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, CodeBlocked, stopped.Code)
 	assert.Contains(t, stopped.Reason, "origin")
-	assert.NoDirExists(t, filepath.Join(root, ".sdd", "wt"))
+	assert.NoDirExists(t, filepath.Join(run.service.ws.Scope().StatePath(), "wt"))
 	got, err := Read(run.service.ws, run.record.ID)
 	require.NoError(t, err)
 	assert.Equal(t, Blocked, got.State)

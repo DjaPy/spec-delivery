@@ -64,7 +64,8 @@ func runChange(cmd *cobra.Command, name, step, root string, flags runFlags) erro
 		Change: name, Step: step, Agent: flags.agent, Model: flags.model, Timeout: flags.timeout,
 	})
 	if outcome.Result.Record.ID != "" {
-		if outputErr := writeRun(cmd, outcome.Root, outcome.Result.Record, flags.asJSON); outputErr != nil {
+		outputErr := writeRun(cmd, outcome.Root, outcome.Scope, outcome.Result.Record, flags.asJSON)
+		if outputErr != nil {
 			return outputErr
 		}
 	}
@@ -106,16 +107,16 @@ func runShow(cmd *cobra.Command, id, root string, asJSON bool) error {
 	if result.Chain != nil {
 		return writeChainRecords(cmd, result.Root, []chains.Record{*result.Chain}, asJSON)
 	}
-	return writeRun(cmd, result.Root, *result.Step, asJSON)
+	return writeRun(cmd, result.Root, result.Scope, *result.Step, asJSON)
 }
 
-func writeRun(cmd *cobra.Command, root string, record gate.RunRecord, asJSON bool) error {
+func writeRun(cmd *cobra.Command, root string, scope gate.ProjectScope, record gate.RunRecord, asJSON bool) error {
 	var err error
 	out := cmd.OutOrStdout()
 	if asJSON {
 		err = cliout.RunJSON(out, root, record)
 	} else {
-		err = cliout.Run(out, record)
+		err = cliout.Run(out, scope.StatePath(), record)
 	}
 	if err != nil {
 		return ExitError{Code: CodeIOError, Err: err}

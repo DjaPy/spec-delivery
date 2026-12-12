@@ -21,6 +21,7 @@ const (
 
 type Server struct {
 	root   string
+	pin    artifactPin
 	stdin  io.Reader
 	stdout io.Writer
 	logger *slog.Logger
@@ -32,15 +33,21 @@ type Server struct {
 	runSlots  chan struct{}
 	gateSlots chan struct{}
 	ready     bool
+	scopeMu   sync.Mutex
+	scope     scopeBinding
 }
 
 // New creates a server for a single connection. The server owns any closable
 // streams, and their Close methods must interrupt pending reads or writes.
 func New(root string, stdin io.Reader, stdout io.Writer, logger *slog.Logger) *Server {
-	return &Server{
-		root: root, stdin: stdin, stdout: stdout, logger: logger, observer: observe.New(root),
+	pin := pinArtifacts(root)
+	s := &Server{
+		root: root, pin: pin, stdin: stdin, stdout: stdout, logger: logger, observer: observe.New(pin.physical),
 		runSlots: make(chan struct{}, 1), gateSlots: make(chan struct{}, gateWorkers),
 	}
+	s.observer.GuardSource(s.observePinnedSource)
+	s.observer.GuardScope(s.observeScope)
+	return s
 }
 
 // SetShutdown registers a callback to notify the entrypoint of a clean EOF
@@ -173,7 +180,11 @@ func (s *Server) observeChanges(ctx context.Context, cancel context.CancelCauseF
 	}
 	watcher := s.observer.Service(func(ctx context.Context, events []observe.Event) error {
 		for _, e := range events {
-			if err := s.send(ctx, wire.Notification{Method: e.Method, Params: e.Params}); err != nil {
+			params := s.notificationParams(e)
+			if params == nil {
+				continue
+			}
+			if err := s.send(ctx, wire.Notification{Method: e.Method, Params: params}); err != nil {
 				cancel(err)
 				break
 			}

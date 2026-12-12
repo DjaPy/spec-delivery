@@ -10,7 +10,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/djapy/spec-delivery/internal/checks"
 	"github.com/djapy/spec-delivery/internal/model"
@@ -66,31 +65,7 @@ func (w Workspace) beginDecision(ctx context.Context, name, step string, expecte
 	if expected == nil {
 		return w.beginStep(ctx, name, step)
 	}
-	return w.beginStepWithLock(ctx, name, step, func(change string) (func(), error) {
-		return w.waitDecisionLock(ctx, change)
-	})
-}
-
-// Retry only the lock acquisition, not the action itself. After a concurrent
-// write, the caller must reread the gate version under the lock.
-func (w Workspace) waitDecisionLock(ctx context.Context, name string) (func(), error) {
-	const retryInterval = 20 * time.Millisecond
-	ticker := time.NewTicker(retryInterval)
-	defer ticker.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("ожидание блокировки гейта: %w", err)
-		}
-		unlock, err := w.lock(name)
-		if !errors.Is(err, ErrBusy) {
-			return unlock, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("ожидание блокировки гейта: %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
+	return w.beginStepWithLock(ctx, name, step, w.waitDecisionLock)
 }
 
 // Decide acts on the snapshot shown at the gate. If the worktree changed

@@ -75,7 +75,7 @@ func TestStepRunInvalidParameters(t *testing.T) {
 		out, code := run(t, root, full...)
 		require.Equal(t, CodeUsage, code, out)
 	}
-	assert.NoDirExists(t, filepath.Join(root, ".sdd", "wt", "demo"))
+	assert.NoDirExists(t, fixtureChangeWorktree(root, "demo"))
 	_, code := run(t, root, "run", "show", "wrong")
 	assert.Equal(t, CodeNotFound, code)
 }
@@ -119,9 +119,8 @@ func TestStepRunCannotWriteRecord(t *testing.T) {
 	pi := filepath.Join(dir, "pi")
 	require.NoError(t, os.WriteFile(pi, []byte("#!/bin/sh\nprintf '0.84.2\\n'\n"), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	state := filepath.Join(root, ".sdd")
-	require.NoError(t, os.Mkdir(state, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(state, "runs"), []byte("файл вместо каталога"), 0o600))
+	state := fixtureScopePath(root, ".")
+	vcstest.Write(t, state, map[string]string{"project-path": ".\n", "runs": "файл вместо каталога"})
 	out, code := run(t, root, "step", "run", "demo", "1", "--agent", "pi", "--json")
 	require.Equal(t, CodeIOError, code, out)
 	assert.Empty(t, out)

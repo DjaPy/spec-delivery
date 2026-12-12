@@ -29,7 +29,7 @@ const (
 
 	PlaceSep    = ":"
 	placeEnd    = PlaceSep + " "
-	refPrefix   = "refs/sdd/"
+	refPrefix   = "refs/sdd-v2/projects/"
 	slash       = "/"
 	listSep     = ", "
 	gitDirName  = ".git"
@@ -261,11 +261,14 @@ func ParseRefine(s string) (Refine, error) {
 // when a command runs from a change's worktree. If openspec/ is in a subdirectory,
 // prefix is the project path relative to the repository root (for example, proj/).
 type Workspace struct {
-	repo   vcs.Repo
-	state  string
-	prefix string
-	now    func() time.Time
-	chain  *chainScope
+	repo          vcs.Repo
+	checkout      vcs.Repo
+	state         string
+	prefix        string
+	scope         ProjectScope
+	now           func() time.Time
+	chain         *chainScope
+	verifyBinding func(context.Context) error
 }
 
 func Open(ctx context.Context, dir string) (Workspace, error) {
@@ -273,127 +276,52 @@ func Open(ctx context.Context, dir string) (Workspace, error) {
 	if err != nil {
 		return Workspace{}, err
 	}
-	main := loc.repo.Dir()
-	w := Workspace{
-		repo:   loc.repo,
-		state:  filepath.Join(main, StateDir),
-		prefix: loc.prefix,
-		now:    func() time.Time { return time.Now().UTC().Truncate(time.Second) },
-	}
+	w := loc.workspace()
 	if err := w.checkState(ctx); err != nil {
 		return Workspace{}, err
 	}
 	return w, nil
 }
 
-type location struct {
-	repo   vcs.Repo
-	prefix string
-}
-
-func locate(ctx context.Context, dir string) (location, error) {
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return location{}, fmt.Errorf(openErr, dir, err)
+func (l location) workspace() Workspace {
+	return Workspace{
+		repo:     l.repo.WithProject(l.scope.Key),
+		checkout: l.checkout.WithProject(l.scope.Key),
+		state:    l.scope.StatePath(),
+		prefix:   l.scope.prefix(),
+		scope:    l.scope,
+		now:      func() time.Time { return time.Now().UTC().Truncate(time.Second) },
 	}
-	owned, inside := insideWorktree(resolved)
-	if !inside {
-		return locateMain(ctx, resolved)
-	}
-	info, err := os.Lstat(filepath.Join(owned.main, gitDirName))
-	if err != nil || !info.IsDir() {
-		return location{}, ErrForeignWorktree
-	}
-	repo, err := vcs.Open(ctx, owned.main)
-	if err != nil {
-		return location{}, fmt.Errorf(openErr, dir, err)
-	}
-	_, err = repo.Worktree(ctx, owned.worktree)
-	if errors.Is(err, vcs.ErrUnlinkedWorktree) {
-		return location{}, ErrForeignWorktree
-	}
-	if err != nil {
-		return location{}, fmt.Errorf(openErr, dir, err)
-	}
-	loc := location{repo: repo, prefix: owned.prefix}
-	return loc, nil
-}
-
-func locateMain(ctx context.Context, dir string) (location, error) {
-	repo, err := vcs.Open(ctx, dir)
-	if err != nil {
-		return location{}, fmt.Errorf(openErr, dir, err)
-	}
-	prefix, err := repo.Prefix(ctx)
-	if err != nil {
-		return location{}, fmt.Errorf(openErr, dir, err)
-	}
-	main, err := repo.MainTree(ctx)
-	if err != nil {
-		return location{}, fmt.Errorf(openErr, dir, err)
-	}
-	loc := location{repo: repo.At(main), prefix: prefix}
-	return loc, nil
-}
-
-type ownedPath struct {
-	main     string
-	worktree string
-	prefix   string
-}
-
-func insideWorktree(dir string) (ownedPath, bool) {
-	var (
-		owned ownedPath
-		found bool
-	)
-	for d := dir; ; {
-		wtDir := filepath.Dir(d)
-		state := filepath.Dir(wtDir)
-		if filepath.Base(wtDir) == worktreeDir && filepath.Base(state) == StateDir {
-			owned.main = filepath.Dir(state)
-			owned.worktree = d
-			found = true
-		}
-		if wtDir == d {
-			break
-		}
-		d = wtDir
-	}
-	if !found {
-		return ownedPath{}, false
-	}
-	rel, err := filepath.Rel(owned.worktree, dir)
-	if err == nil && rel != currentDir {
-		owned.prefix = filepath.ToSlash(rel) + slash
-	}
-	return owned, true
 }
 
 func (w Workspace) Root() string { return w.repo.Dir() }
+
+func (w Workspace) Scope() ProjectScope { return w.scope }
 
 // .sdd/ must be a real, untracked directory in the main worktree. A symlink
 // could put state, locks, and worktrees outside the repository, and a commit
 // could supply someone else's gate state.
 func (w Workspace) checkState(ctx context.Context) error {
-	info, err := os.Lstat(w.state)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	base := filepath.Join(w.Root(), StateDir)
+	info, err := os.Lstat(base)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf(stateDirErr, base, err)
 	}
-	if err != nil {
-		return fmt.Errorf(stateDirErr, w.state, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf(stateLinkErr, ErrStateLink, w.state)
+	if info != nil && !info.IsDir() {
+		return fmt.Errorf(stateLinkErr, ErrStateLink, base)
 	}
 	tracked, err := w.repo.Tracked(ctx, StateDir)
 	if err != nil {
-		return fmt.Errorf(stateDirErr, w.state, err)
+		return fmt.Errorf(stateDirErr, base, err)
 	}
 	if tracked {
 		return ErrStateTracked
 	}
-	return nil
+	root, err := w.scope.openProjectState(false)
+	if root != nil {
+		_ = root.Close()
+	}
+	return err
 }
 
 func (w Workspace) worktreePath(name string) string {
@@ -470,17 +398,18 @@ func (w Workspace) checkLinks(name string) error {
 }
 
 func (w Workspace) checkDirs(rels ...string) error {
+	root, err := w.openState()
+	if err != nil || root == nil {
+		return err
+	}
+	defer root.Close()
 	for _, rel := range rels {
-		full := filepath.Join(w.state, rel)
-		info, err := os.Lstat(full)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
+		dir, err := openStatePath(root, rel, false)
 		if err != nil {
-			return fmt.Errorf(stateDirErr, full, err)
+			return fmt.Errorf(stateDirErr, filepath.Join(w.state, rel), err)
 		}
-		if !info.IsDir() {
-			return fmt.Errorf(stateLinkErr, ErrStateLink, full)
+		if dir != nil {
+			_ = dir.Close()
 		}
 	}
 	return nil
@@ -495,9 +424,9 @@ func (w Workspace) worktreeRepo(ctx context.Context, name string) (vcs.Repo, err
 }
 
 func (w Workspace) checkHead(ctx context.Context, repo vcs.Repo, name string, a Attempt) error {
-	branch := vcs.BranchRef(name)
+	branch := w.repo.ChangeBranchRef(name)
 	if w.chain != nil {
-		branch = vcs.ChainBranch(w.chain.key)
+		branch = w.repo.ChainBranch(w.chain.key)
 	}
 	moved, err := repo.HeadMoved(ctx, a.Pre, branch)
 	if err != nil {
@@ -508,7 +437,7 @@ func (w Workspace) checkHead(ctx context.Context, repo vcs.Repo, name string, a 
 			return vcs.ErrHeadMovedByChain
 		}
 		return fmt.Errorf("%w; верните ветку, не трогая файлы: git switch %s, затем git reset --soft %s^",
-			ErrHeadMoved, vcs.Branch(name), a.Pre)
+			ErrHeadMoved, w.repo.ChangeBranch(name), a.Pre)
 	}
 	return nil
 }

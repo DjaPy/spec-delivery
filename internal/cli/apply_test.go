@@ -76,7 +76,7 @@ printf '%s\n' "$SDD_TEST_NEXT" >> output.txt
 	count, err := os.ReadFile(full)
 	require.NoError(t, err)
 	assert.Equal(t, "x", string(count))
-	wtTasks := filepath.Join(root, ".sdd", "wt", "demo", "openspec", "changes", "demo", "tasks.md")
+	wtTasks := filepath.Join(fixtureChangeWorktree(root, "demo"), "openspec", "changes", "demo", "tasks.md")
 	tasks, err := os.ReadFile(wtTasks)
 	require.NoError(t, err)
 	assert.Contains(t, string(tasks), "- [ ] Решение человека")
@@ -104,7 +104,7 @@ func TestApplyFullFailures(t *testing.T) {
 			if tt.want == "" {
 				_, code := run(t, root, "apply", "demo", "--agent", "pi", "--json")
 				require.Equal(t, tt.code, code)
-				assert.NoDirExists(t, filepath.Join(root, ".sdd", "wt", "demo"))
+				assert.NoDirExists(t, fixtureChangeWorktree(root, "demo"))
 				return
 			}
 			record := applyRecord(t, root, tt.code)
@@ -123,7 +123,7 @@ func TestApplyIndependentReviewAndFlags(t *testing.T) {
 	}
 	_, code := run(t, root, "apply", "demo", "--agent", "pi", "--json")
 	require.Equal(t, CodePreflight, code)
-	assert.NoDirExists(t, filepath.Join(root, ".sdd", "wt", "demo"))
+	assert.NoDirExists(t, fixtureChangeWorktree(root, "demo"))
 }
 
 func TestReviewPreflightNamesUnavailableDirection(t *testing.T) {
@@ -143,7 +143,7 @@ func TestReviewPreflightNamesUnavailableDirection(t *testing.T) {
 		_, code, err := exec(t, args...)
 		require.Equal(t, CodePreflight, code)
 		require.ErrorContains(t, err, "code (omp)")
-		assert.NoDirExists(t, filepath.Join(root, ".sdd", "wt", "demo"))
+		assert.NoDirExists(t, fixtureChangeWorktree(root, "demo"))
 	}
 }
 

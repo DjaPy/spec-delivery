@@ -12,7 +12,7 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
-// Observation keeps the path to local records even when Git is unavailable.
+// Observation reads saved records only from a verified Git project.
 type Observation struct {
 	Repo vcs.Repo
 	ws   Workspace
@@ -21,21 +21,22 @@ type Observation struct {
 func OpenObservation(ctx context.Context, dir string) (Observation, error) {
 	loc, err := locate(ctx, dir)
 	if errors.Is(err, vcs.ErrNotRepo) || errors.Is(err, vcs.ErrNoGit) {
-		return Observation{ws: Workspace{state: filepath.Join(dir, StateDir)}}, nil
+		return Observation{}, nil
 	}
 	if err != nil {
 		return Observation{}, err
 	}
-	w := Workspace{repo: loc.repo, state: filepath.Join(loc.repo.Dir(), StateDir)}
-	return Observation{Repo: loc.repo, ws: w}, nil
+	w := loc.workspace()
+	return Observation{Repo: w.repo, ws: w}, nil
 }
 
+func (o Observation) Scope() ProjectScope { return o.ws.Scope() }
+
 func (o Observation) StatePath(ctx context.Context) (string, error) {
-	if o.Repo.Dir() != "" {
-		if err := o.ws.checkState(ctx); err != nil {
-			return "", err
-		}
-	} else if err := o.ws.checkDirs("."); err != nil {
+	if o.Repo.Dir() == "" {
+		return "", nil
+	}
+	if err := o.ws.checkState(ctx); err != nil {
 		return "", err
 	}
 	return o.ws.state, nil

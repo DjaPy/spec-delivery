@@ -21,8 +21,12 @@ test('клиент читает feature по stdio настоящего sdd', { 
     const done = once(child, 'exit').then(([exitCode, signal]) => ({ exitCode, signal }));
     const rpc = new SddConnection({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, done });
     try {
-      const hello = await rpc.request('initialize', { protocol: 1 }, { signal: AbortSignal.timeout(4_000) });
-      assert.equal(hello.protocol, 1);
+      const hello = await rpc.request('initialize', { protocol: 2 }, { signal: AbortSignal.timeout(4_000) });
+      assert.equal(hello.protocol, 2);
+      assert.ok(hello.methods.includes('project/context'));
+      await assert.rejects(rpc.request('project/context', {}, { signal: AbortSignal.timeout(4_000) }), {
+        code: -32004, data: { kind: 'scope-unavailable' },
+      });
       const features = await rpc.request('feature/status', { name: 'mail' }, { signal: AbortSignal.timeout(4_000) });
       assert.equal(features.root, hello.root);
       assert.equal(features.features[0].context.trim(), 'Пользователь ищет письмо.');

@@ -35,7 +35,7 @@ function clientModel() {
   const checkpoint = '    return {\n      inject:';
   assert.equal(source.split(checkpoint).length, 2, 'unique Client module registration');
   runInNewContext(source.replace(checkpoint,
-    `    capture({ gateVersion, decisionPacket, gateRouteMismatch, writableSnapshot, createRunReader, readRuns, addressFeature, stepId, gateForRun, sectionMarker, connectionFeedback, startOverviewWatch });\n${checkpoint}`),
+    `    capture({ gateVersion, decisionPacket, confirmedDecision, confirmedRun, gateRouteMismatch, writableSnapshot, createRunReader, readRuns, addressFeature, stepId, gateForRun, sectionMarker, connectionFeedback, startOverviewWatch });\n${checkpoint}`),
     { AbortController, capture(value) { model = value; }, window: { __ModuleLoader__: { load: ({ factory }) => factory(() => ({})) } } });
   return model;
 }
@@ -173,14 +173,14 @@ test('Client write descriptors use exactly the generation and tagged inputs on t
   const decideCodec = decide.parameters[2].codec.create();
   assert.equal(runCodec.safeParse({ change: 'demo', agent: 'codex' }).success, true);
   assert.equal(runCodec.safeParse({ change: 'demo', step: 'review', agent: 'omp', model: 'fixture', timeout: '2m' }).success, true);
-  for (const invalid of [{ agent: 'shell' }, { step: null }, { argv: ['sdd'] }, { change: 'demo\0' }]) {
+  for (const invalid of [{ agent: 'shell' }, { step: null }, { argv: ['sdd'] }, { scopeId: 'foreign' }, { change: 'demo\0' }]) {
     assert.equal(runCodec.safeParse({ change: 'demo', agent: 'pi', ...invalid }).success, false);
   }
   for (const form of [{ action: 'accept', reason: 'Reviewed' }, { action: 'refine', kind: 'both' }, { action: 'rollback' },
     { action: 'comment', file: 'tasks.md', line: 1, text: 'Уточнить' }]) {
     assert.equal(decideCodec.safeParse({ ...version, ...form }).success, true);
   }
-  for (const invalid of [{ post: 'short' }, { attempt: 0 }, { line: 1 }, { reason: 'Only for accept' }, { generation }]) {
+  for (const invalid of [{ post: 'short' }, { attempt: 0 }, { line: 1 }, { reason: 'Only for accept' }, { generation }, { scopeId: 'foreign' }]) {
     assert.equal(decideCodec.safeParse({ ...version, action: 'rollback', ...invalid }).success, false);
   }
 });
@@ -188,10 +188,20 @@ test('Client write descriptors use exactly the generation and tagged inputs on t
 test('overview wire codec requires a generation and admits partial read data', async () => {
   const { descriptors } = await contribution();
   const codec = descriptors.find(item => item.method === 'watch').result.create();
-  const snapshot = { root: '/project', writable: true, changes: null, features: { schema: 1, features: [] },
+  const root = '/project';
+  const changes = { schema: 1, root, changes: [{ name: 'demo', ready: null }] };
+  const features = { schema: 1, root, features: [{ name: 'mail', rows: [], issues: null, groomed: null }] };
+  const snapshot = { root, gitRoot: null, writable: false, changes: null, features,
     gates: null, runs: null, issues: [{ part: 'features', code: '1', message: 'partial' }] };
   assert.equal(codec.safeParse(snapshot).success, false);
   assert.equal(codec.safeParse({ ...snapshot, generation }).success, true);
+  assert.equal(codec.safeParse({ ...snapshot, generation, changes }).success, true);
+  for (const artifact of [{ changes: { ...changes, changes: [null] } },
+    { changes: { ...changes, changes: [{ ...changes.changes[0], sections: [null] }] } },
+    { features: { ...features, features: [null] } },
+    { features: { ...features, features: [{ ...features.features[0], rows: [null] }] } }]) {
+    assert.equal(codec.safeParse({ ...snapshot, generation, ...artifact }).success, false);
+  }
 });
 
 test('a decision never swaps the displayed post or crosses a snapshot with revoked rights', () => {
@@ -217,6 +227,48 @@ test('a decision never swaps the displayed post or crosses a snapshot with revok
   assert.equal(stepId({ kind: 'fixes' }), 'fixes');
   assert.equal(stepId({ kind: 'impl', number: 2 }), '2');
   assert.equal(stepId({ kind: 'manual' }), null);
+});
+
+test('Client подтверждает только решение по отправленной попытке, post и действию', () => {
+  const { confirmedDecision } = clientModel();
+  const note = { file: 'a.txt', line: 1, from: null, text: 'Обновить текст' };
+  const cases = [
+    [{ action: 'accept' }, { state: 'accepted', reason: null }],
+    [{ action: 'accept', reason: 'Проверено' }, { state: 'accepted', reason: 'Проверено' }],
+    [{ action: 'refine', kind: 'both' }, { state: 'refined', refine: 'both' }],
+    [{ action: 'rollback' }, { state: 'rolled-back', refine: 'doc' }],
+    [{ action: 'comment', file: note.file, line: note.line, text: '\u0085Обновить\nтекст\u200b' }, { state: 'pending', comments: [note] }],
+  ];
+  for (const [fields, returned] of cases) {
+    const input = { ...version, ...fields };
+    const gate = { ...version, ...returned };
+    assert.equal(confirmedDecision({ gates: [gate] }, input), true, fields.action);
+    for (const wrong of [{ change: 'other' }, { step: '2' }, { attempt: 1 }, { post: 'b'.repeat(40) }, { state: 'aborted' }]) {
+      assert.equal(confirmedDecision({ gates: [{ ...gate, ...wrong }] }, input), false, fields.action);
+    }
+    for (const gates of [[gate, gate], [null]]) assert.equal(confirmedDecision({ gates }, input), false);
+  }
+  assert.equal(confirmedDecision({ gates: [{ ...version, state: 'pending' }] }, { ...version, action: 'accept' }), false);
+  assert.equal(confirmedDecision({ gates: [{ ...version, state: 'refined', refine: 'code' }] }, { ...version, action: 'refine', kind: 'doc' }), false);
+  const comment = { ...version, action: 'comment', file: note.file, line: note.line, text: note.text };
+  for (const wrong of [{ from: 1 }, { file: 'b.txt' }, { line: 2 }, { text: 'Другой текст' }]) {
+    assert.equal(confirmedDecision({ gates: [{ ...version, state: 'pending', comments: [note, { ...note, ...wrong }] }] }, comment), false);
+  }
+});
+
+test('Client не считает неподтверждённый результат успешным запуском', () => {
+  const { confirmedRun } = clientModel();
+  const input = { change: version.change, step: version.step, agent: 'pi' };
+  const root = '/repo';
+  const run = { ...version, id: 'a'.repeat(26), agent: 'pi', model: null, phase: 'done', state: 'pending', gatePending: true };
+  const confirmed = (fields, code, request = input) => confirmedRun({ schema: 1, root, run: { ...run, ...fields } }, code, root, request);
+  assert.equal(confirmed({}, 16), true);
+  assert.equal(confirmed({ state: 'failed' }, 18), true, 'после сбоя исполнителя гейт может ждать решения');
+  assert.equal(confirmed({ state: 'complete', step: null, gatePending: false, checks: { full: { state: 'passed' } } },
+    0, { ...input, step: undefined }), true);
+  for (const fields of [{ change: 'other' }, { step: '2' }, { agent: 'codex' }, { model: 'other' }, { post: null },
+    { attempt: 0 }, { state: 'running' }, { phase: 'agent' }, { gatePending: false }, { id: null }]) assert.equal(confirmed(fields, 16), false);
+  assert.equal(confirmed({}, 0), false);
 });
 
 test('цвет отметки раздела зависит только от непротиворечивых счётчиков пунктов', () => {

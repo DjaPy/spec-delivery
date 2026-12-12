@@ -89,7 +89,7 @@ func (w writeProbe) Write(p []byte) (int, error) {
 func TestCancelUnblocksWriteWithoutDeadline(t *testing.T) {
 	root := t.TempDir()
 	vcstest.Write(t, root, map[string]string{"openspec/.keep": ""})
-	in := bytes.NewReader(requestFrame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`))
+	in := bytes.NewReader(requestFrame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`))
 	r, w := io.Pipe()
 	t.Cleanup(func() { _ = r.Close() })
 	out := writeProbe{PipeWriter: w, began: make(chan struct{}, 2)}
@@ -123,7 +123,7 @@ func TestCancelUnblocksWriteWithoutDeadline(t *testing.T) {
 func TestInitializeAndStatus(t *testing.T) {
 	root := newRepo(t)
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"status"}`,
 	)
 	require.Len(t, responses, 2)
@@ -136,10 +136,10 @@ func TestInitializeAndStatus(t *testing.T) {
 		Methods  []string `json:"methods"`
 	}
 	require.NoError(t, json.Unmarshal(responses[0].Result, &init))
-	require.Equal(t, 1, init.Protocol)
+	require.Equal(t, wire.ProtocolVersion, init.Protocol)
 	require.Equal(t, root, init.Root)
 	require.ElementsMatch(t, []string{
-		"status", "feature/status", "gate/list", "gate/show", "run/show", "run/list",
+		"project/context", "status", "feature/status", "gate/list", "gate/show", "run/show", "run/list",
 		"step/run", "apply", "gate/comment", "gate/accept", "gate/refine", "gate/rollback",
 	}, init.Methods)
 
@@ -158,7 +158,7 @@ func TestInitializeAndStatus(t *testing.T) {
 func TestNotificationGetsNoResponse(t *testing.T) {
 	root := newRepo(t)
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"status"}`,
 	)
 	// The server ignores the notification without an id and replies only to status.
@@ -178,7 +178,7 @@ func TestNotInitialized(t *testing.T) {
 func TestUnknownMethod(t *testing.T) {
 	root := newRepo(t)
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"nope"}`,
 	)
 	require.Len(t, responses, 2)
@@ -201,7 +201,7 @@ func TestBadRequestsKeepConnection(t *testing.T) {
 		`[]`,
 		`{"jsonrpc":"2.0","id":null,"method":"status"}`,
 		`{"jsonrpc":"2.0","id":9007199254740993}`,
-		`{"jsonrpc":"2.0","id":"версия","method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":"версия","method":"initialize","params":{"protocol":2}}`,
 	)
 	want := []struct {
 		id   string
@@ -227,7 +227,7 @@ func TestStatusWithoutGit(t *testing.T) {
 	root := t.TempDir()
 	vcstest.Write(t, root, map[string]string{"openspec/changes/demo/tasks.md": "## 1. Шаг\n"})
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"status"}`,
 	)
 	require.Len(t, responses, 2)
@@ -241,7 +241,7 @@ func TestMutationsRejectWrongFields(t *testing.T) {
 	responses := run(
 		t,
 		root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"apply","params":{"change":"demo","step":"1","agent":"pi"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"gate/rollback","params":{"change":"demo","step":"1","attempt":1,"post":"P","reason":"R"}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"gate/comment","params":{"change":"demo","step":"1","attempt":1,"post":"P","file":"a","line":1}}`,
@@ -258,7 +258,7 @@ func TestMutationsRejectWrongFields(t *testing.T) {
 func TestExplicitEmptySelection(t *testing.T) {
 	root := newRepo(t)
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"status","params":{"change":""}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"gate/list","params":{"change":""}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"feature/status","params":{"name":""}}`,
@@ -280,7 +280,7 @@ func TestOversizedResponseKeepsConnection(t *testing.T) {
 	}
 	vcstest.Write(t, root, files)
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":"big","method":"feature/status"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"status"}`,
 	)
@@ -294,7 +294,7 @@ func TestOversizedResponseKeepsConnection(t *testing.T) {
 func TestGateShowWithoutAttempts(t *testing.T) {
 	root := newRepo(t)
 	responses := run(t, root,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"gate/show","params":{"change":"demo","step":"1"}}`,
 	)
 	require.Len(t, responses, 2)

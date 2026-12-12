@@ -78,15 +78,17 @@ func TestCheckRefName(t *testing.T) {
 	repo, err := vcs.Open(t.Context(), dir)
 	require.NoError(t, err)
 
+	scoped := repo.WithProject(strings.Repeat("ab", 32))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := repo.CheckRefName(t.Context(), tc.change)
-
-			if tc.valid {
-				require.NoError(t, err)
-				return
+			for _, r := range []vcs.Repo{repo, scoped} {
+				err := r.CheckRefName(t.Context(), tc.change)
+				if tc.valid {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, vcs.ErrBadName)
+				}
 			}
-			require.ErrorIs(t, err, vcs.ErrBadName)
 		})
 	}
 }

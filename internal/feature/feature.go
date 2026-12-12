@@ -80,7 +80,8 @@ type reader struct {
 	fs               fs.FS
 	sources          sourceIndex
 	workspaceChecked bool
-	workspace        *gate.Workspace
+	workspace        gate.Workspace
+	lookup           func(context.Context, string) (gate.Workspace, error)
 }
 
 func Names(fsys fs.FS) ([]string, error) {
@@ -91,7 +92,10 @@ func Names(fsys fs.FS) ([]string, error) {
 	return names, nil
 }
 
-func Read(ctx context.Context, root string, fsys fs.FS, names []string) ([]Overview, error) {
+func Read(
+	ctx context.Context, root string, fsys fs.FS, names []string,
+	lookup func(context.Context, string) (gate.Workspace, error),
+) ([]Overview, error) {
 	features := make([]Overview, 0, len(names))
 	if len(names) == 0 {
 		return features, nil
@@ -100,7 +104,7 @@ func Read(ctx context.Context, root string, fsys fs.FS, names []string) ([]Overv
 	if err != nil {
 		return nil, err
 	}
-	v := reader{root: root, fs: fsys, sources: sources}
+	v := reader{root: root, fs: fsys, sources: sources, lookup: lookup}
 	var readErr error
 	for _, name := range names {
 		overview, err := v.readFeature(ctx, name)

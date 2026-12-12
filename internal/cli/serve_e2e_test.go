@@ -128,6 +128,17 @@ func (p *liveSDD) wait(t *testing.T, code int) {
 	}
 }
 
+func (p *liveSDD) commandOutput(t *testing.T, code int) []byte {
+	t.Helper()
+	deadline, ok := p.ctx.Deadline()
+	require.True(t, ok)
+	require.NoError(t, p.stdout.SetReadDeadline(deadline))
+	out, err := io.ReadAll(p.stdout)
+	require.NoError(t, err)
+	p.wait(t, code)
+	return out
+}
+
 func (p *liveSDD) readDeadline(t *testing.T) {
 	t.Helper()
 	require.NoError(t, p.stdout.SetReadDeadline(time.Now().Add(10*time.Second)))
@@ -135,8 +146,16 @@ func (p *liveSDD) readDeadline(t *testing.T) {
 
 type subprocessRPC struct {
 	*liveSDD
-	frames *wire.Reader
-	events []rpcMessage
+	frames  *wire.Reader
+	events  []rpcMessage
+	scopeID string
+}
+
+type subprocessProjectContext struct {
+	Root        string `json:"root"`
+	GitRoot     string `json:"gitRoot"`
+	ProjectPath string `json:"projectPath"`
+	ScopeID     string `json:"scopeId"`
 }
 
 type rpcMessage struct {
@@ -164,12 +183,23 @@ func (s subprocessSDD) connect(t *testing.T, env []string) *subprocessRPC {
 		Root     string   `json:"root"`
 		Methods  []string `json:"methods"`
 	}
-	result := client.call(t, "initialize", map[string]int{"protocol": 1})
+	result := client.call(t, "initialize", map[string]int{"protocol": 2})
 	require.NoError(t, json.Unmarshal(result, &hello))
-	require.Equal(t, 1, hello.Protocol)
+	require.Equal(t, 2, hello.Protocol)
 	require.Equal(t, s.root, hello.Root)
+	require.Contains(t, hello.Methods, "project/context")
 	require.Contains(t, hello.Methods, "step/run")
 	return client
+}
+
+func (c *subprocessRPC) bindScope(t *testing.T) subprocessProjectContext {
+	t.Helper()
+	var project subprocessProjectContext
+	body := c.call(t, "project/context", struct{}{})
+	require.NoError(t, json.Unmarshal(body, &project))
+	require.NotEmpty(t, project.ScopeID)
+	c.scopeID = project.ScopeID
+	return project
 }
 
 func (c *subprocessRPC) send(t *testing.T, id, method string, params any) {
@@ -216,6 +246,24 @@ func (c *subprocessRPC) call(t *testing.T, method string, params any) json.RawMe
 	return c.response(t, method).success(t)
 }
 
+// scopedPayload checks the RPC envelope and leaves the document comparable to CLI JSON.
+func (c *subprocessRPC) scopedPayload(t *testing.T, body json.RawMessage) json.RawMessage {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &fields))
+	require.NotEmpty(t, c.scopeID)
+	require.JSONEq(t, strconv.Quote(c.scopeID), string(fields["scopeId"]))
+	delete(fields, "scopeId")
+	payload, err := json.Marshal(fields)
+	require.NoError(t, err)
+	return payload
+}
+
+func (c *subprocessRPC) callScoped(t *testing.T, method string, params any) json.RawMessage {
+	t.Helper()
+	return c.scopedPayload(t, c.call(t, method, params))
+}
+
 func (c *subprocessRPC) event(t *testing.T, matches func(rpcMessage) bool) {
 	t.Helper()
 	for _, msg := range c.events {
@@ -251,6 +299,7 @@ func (c *subprocessRPC) close(t *testing.T) {
 		require.Equal(t, "2.0", msg.Version)
 		require.Empty(t, msg.ID)
 		require.NotEmpty(t, msg.Method)
+		c.events = append(c.events, msg)
 	}
 }
 
@@ -346,6 +395,9 @@ type subprocessGate struct {
 	State    gate.State     `json:"state"`
 	Refine   gate.Refine    `json:"refine"`
 	Comments []gate.Comment `json:"comments"`
+	Files    []struct {
+		Path string `json:"path"`
+	} `json:"files"`
 }
 
 func readGate(t *testing.T, body []byte) subprocessGate {
@@ -366,7 +418,7 @@ func waitForActiveRun(t *testing.T, c *subprocessRPC, otherID string) subprocess
 			return false
 		}
 		var progress observe.RunProgress
-		require.NoError(t, json.Unmarshal(msg.Params, &progress))
+		require.NoError(t, json.Unmarshal(c.scopedPayload(t, msg.Params), &progress))
 		if progress.ID == otherID || progress.Phase != string(gate.PhaseAgent) {
 			return false
 		}
@@ -377,7 +429,7 @@ func waitForActiveRun(t *testing.T, c *subprocessRPC, otherID string) subprocess
 	})
 	require.NotEmpty(t, id)
 	var doc subprocessRunDoc
-	result := c.call(t, "run/show", map[string]string{"id": id})
+	result := c.callScoped(t, "run/show", map[string]string{"id": id})
 	require.NoError(t, json.Unmarshal(result, &doc))
 	require.Equal(t, id, doc.Run.ID)
 	require.Equal(t, gate.PhaseAgent, doc.Run.Phase)
@@ -392,7 +444,7 @@ func waitForPendingGate(t *testing.T, c *subprocessRPC, g subprocessGate) {
 			return false
 		}
 		var event observe.GatePending
-		require.NoError(t, json.Unmarshal(msg.Params, &event))
+		require.NoError(t, json.Unmarshal(c.scopedPayload(t, msg.Params), &event))
 		return event == (observe.GatePending{Change: g.Change, Step: g.Step, Attempt: g.Attempt, Post: g.Post})
 	})
 }
@@ -414,34 +466,42 @@ func TestServeSubprocessRunAndReconnect(t *testing.T) {
 	client := sdd.connect(t, agent.env())
 	status := client.call(t, "status", nil)
 	require.JSONEq(t, string(sdd.run(t, "status", "--json")), string(status))
+	project := client.bindScope(t)
+	require.Equal(t, root, project.Root)
+	require.Equal(t, root, project.GitRoot)
+	require.Equal(t, ".", project.ProjectPath)
 	client.event(t, initialObservation)
 
-	runParams := map[string]string{"change": "demo", "step": "1", "agent": "pi"}
+	runParams := map[string]string{"change": "demo", "step": "1", "agent": "pi", "scopeId": client.scopeID}
+	applyParams := map[string]string{"change": "demo", "agent": "pi", "scopeId": client.scopeID}
 	client.send(t, "", "step/run", runParams)
-	client.send(t, "", "apply", map[string]string{"change": "demo", "agent": "pi"})
-	require.JSONEq(t, `{"schema":1,"runs":[]}`, string(client.call(t, "run/list", nil)))
-	require.NoDirExists(t, filepath.Join(root, ".sdd", "wt", "demo"))
+	client.send(t, "", "apply", applyParams)
+	require.JSONEq(t, `{"schema":1,"runs":[]}`, string(client.callScoped(t, "run/list", nil)))
+	require.NoDirExists(t, fixtureChangeWorktree(root, "demo"))
 
 	client.send(t, "running", "step/run", runParams)
 	agent.pid(t)
 	active := waitForActiveRun(t, client, "")
-	client.send(t, "extra", "apply", map[string]string{"change": "demo", "agent": "pi"})
-	client.response(t, "extra").failure(t, -32003, "busy")
+	client.send(t, "extra", "apply", applyParams)
+	client.response(t, "extra").failure(t, wire.CodeBusy, "busy")
 	agent.release(t)
 	var finished subprocessRunResult
-	require.NoError(t, json.Unmarshal(client.response(t, "running").success(t), &finished))
+	result := client.scopedPayload(t, client.response(t, "running").success(t))
+	require.NoError(t, json.Unmarshal(result, &finished))
 	require.Equal(t, CodeGatePending, finished.SDDCode)
 	require.Equal(t, active.ID, finished.Run.Run.ID)
 	require.Equal(t, gate.RunPending, finished.Run.Run.State)
 	require.True(t, finished.Run.Run.Pending)
 	require.NotEmpty(t, finished.Run.Run.Post)
-	first := readGate(t, client.call(t, "gate/list", nil))
+	first := readGate(t, client.callScoped(t, "gate/list", nil))
 	require.Equal(t, finished.Run.Run.Post, first.Post)
 	waitForPendingGate(t, client, first)
 	client.close(t)
 
 	client = sdd.connect(t, nil)
-	old := readGate(t, client.call(t, "gate/list", nil))
+	reconnected := client.bindScope(t)
+	require.NotEqual(t, project.ScopeID, reconnected.ScopeID)
+	old := readGate(t, client.callScoped(t, "gate/list", nil))
 	require.Equal(t, first, old)
 	require.Equal(t, gate.StatePending, old.State)
 	client.event(t, initialObservation)
@@ -452,19 +512,22 @@ func TestServeSubprocessRunAndReconnect(t *testing.T) {
 func checkGateSubprocessDecisions(t *testing.T, sdd subprocessSDD, c *subprocessRPC, old subprocessGate) {
 	t.Helper()
 	address := map[string]string{"change": old.Change, "step": old.Step}
-	oldDoc := c.call(t, "gate/show", address)
-	oldVersion := map[string]any{"change": old.Change, "step": old.Step, "attempt": old.Attempt, "post": old.Post}
+	oldDoc := c.callScoped(t, "gate/show", address)
+	oldVersion := map[string]any{
+		"change": old.Change, "step": old.Step, "attempt": old.Attempt, "post": old.Post, "scopeId": c.scopeID,
+	}
 	c.send(t, "", "gate/comment", map[string]any{
-		"change": old.Change, "step": old.Step, "attempt": old.Attempt, "post": old.Post,
+		"change": old.Change, "step": old.Step, "attempt": old.Attempt, "post": old.Post, "scopeId": c.scopeID,
 		"file": "a.txt", "line": 1, "text": "не должно быть комментария",
 	})
 	c.send(t, "", "gate/accept", oldVersion)
 	c.send(t, "", "gate/rollback", oldVersion)
 	c.send(t, "", "gate/refine", map[string]any{
-		"change": old.Change, "step": old.Step, "attempt": old.Attempt, "post": old.Post, "kind": "code",
+		"change": old.Change, "step": old.Step, "attempt": old.Attempt, "post": old.Post, "scopeId": c.scopeID,
+		"kind": "code",
 	})
-	require.JSONEq(t, string(oldDoc), string(c.call(t, "gate/show", address)))
-	worktree := filepath.Join(sdd.root, ".sdd", "wt", old.Change)
+	require.JSONEq(t, string(oldDoc), string(c.callScoped(t, "gate/show", address)))
+	worktree := fixtureChangeWorktree(sdd.root, old.Change)
 	report := filepath.Join(worktree, "openspec", "changes", old.Change, "report.md")
 	require.NoFileExists(t, report)
 	text, err := os.ReadFile(filepath.Join(worktree, "a.txt"))
@@ -474,7 +537,7 @@ func checkGateSubprocessDecisions(t *testing.T, sdd subprocessSDD, c *subprocess
 	const updated = "результат из второго терминала\n"
 	vcstest.Write(t, worktree, map[string]string{"a.txt": updated})
 	sdd.run(t, "step", "finish", old.Change, old.Step)
-	newDoc := c.call(t, "gate/show", address)
+	newDoc := c.callScoped(t, "gate/show", address)
 	fresh := readGate(t, newDoc)
 	require.Equal(t, old.Attempt, fresh.Attempt)
 	require.NotEmpty(t, fresh.Post)
@@ -486,16 +549,17 @@ func checkGateSubprocessDecisions(t *testing.T, sdd subprocessSDD, c *subprocess
 	c.send(t, "stale", "gate/accept", oldVersion)
 	c.response(t, "stale").failure(t, -32001, "gate-conflict")
 	require.NoFileExists(t, report)
-	require.JSONEq(t, string(newDoc), string(c.call(t, "gate/show", address)))
+	require.JSONEq(t, string(newDoc), string(c.callScoped(t, "gate/show", address)))
 	text, err = os.ReadFile(filepath.Join(worktree, "a.txt"))
 	require.NoError(t, err)
 	require.Equal(t, updated, string(text))
 
 	const reason = "принята актуальная версия"
 	version := map[string]any{
-		"change": fresh.Change, "step": fresh.Step, "attempt": fresh.Attempt, "post": fresh.Post, "reason": reason,
+		"change": fresh.Change, "step": fresh.Step, "attempt": fresh.Attempt, "post": fresh.Post,
+		"scopeId": c.scopeID, "reason": reason,
 	}
-	accepted := readGate(t, c.call(t, "gate/accept", version))
+	accepted := readGate(t, c.callScoped(t, "gate/accept", version))
 	require.Equal(t, gate.StateAccepted, accepted.State)
 	require.Equal(t, fresh.Post, accepted.Post)
 	c.send(t, "repeat", "gate/accept", version)
@@ -515,13 +579,16 @@ func TestServeSubprocessRunFailureEnvelopes(t *testing.T) {
 	agent.release(t)
 	sdd := newSubprocessSDD(t, root)
 	client := sdd.connect(t, append(agent.env(), "SDD_TEST_PI_FAIL=yes"))
-	client.send(t, "refused", "apply", map[string]string{"change": "missing", "agent": "pi"})
+	client.bindScope(t)
+	client.send(t, "refused", "apply", map[string]string{"change": "missing", "agent": "pi", "scopeId": client.scopeID})
 	refused := client.response(t, "refused")
 	refused.failure(t, wire.CodeOperationFailed, "")
 	require.Equal(t, CodeNotFound, refused.Error.Data.SDDCode)
-	require.JSONEq(t, `{"schema":1,"runs":[]}`, string(client.call(t, "run/list", nil)))
+	require.JSONEq(t, `{"schema":1,"runs":[]}`, string(client.callScoped(t, "run/list", nil)))
 
-	body := client.call(t, "step/run", map[string]string{"change": "demo", "step": "1", "agent": "pi"})
+	body := client.callScoped(t, "step/run", map[string]string{
+		"change": "demo", "step": "1", "agent": "pi", "scopeId": client.scopeID,
+	})
 	var result struct {
 		Run     json.RawMessage `json:"run"`
 		SDDCode int             `json:"sddCode"`
@@ -532,7 +599,7 @@ func TestServeSubprocessRunFailureEnvelopes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(result.Run, &doc))
 	require.Equal(t, gate.RunFailed, doc.Run.State)
 	require.NotEmpty(t, doc.Run.ID)
-	shown := client.call(t, "run/show", map[string]string{"id": doc.Run.ID})
+	shown := client.callScoped(t, "run/show", map[string]string{"id": doc.Run.ID})
 	require.JSONEq(t, string(result.Run), string(shown))
 	client.close(t)
 }
@@ -545,10 +612,7 @@ func TestServeSubprocessApplyAndRunList(t *testing.T) {
 	})
 	sdd := newSubprocessSDD(t, root)
 	proc := sdd.start(t, nil, "chain", "run", "mail/search", "--agent", "pi", "--json")
-	proc.wait(t, chains.CodeBlocked)
-	proc.readDeadline(t)
-	out, err := io.ReadAll(proc.stdout)
-	require.NoError(t, err)
+	out := proc.commandOutput(t, chains.CodeBlocked)
 	chain := chainJSON(t, root, string(out))
 	require.Len(t, chain, 1)
 	require.NotEmpty(t, chain[0].ID)
@@ -557,8 +621,13 @@ func TestServeSubprocessApplyAndRunList(t *testing.T) {
 	agent := newHeldPi(t)
 	agent.release(t)
 	client := sdd.connect(t, agent.env())
+	client.bindScope(t)
 	var applied subprocessRunResult
-	result := client.call(t, "apply", map[string]string{"change": "demo", "agent": "pi"})
+	result := client.callScoped(
+		t,
+		"apply",
+		map[string]string{"change": "demo", "agent": "pi", "scopeId": client.scopeID},
+	)
 	require.NoError(t, json.Unmarshal(result, &applied))
 	require.Equal(t, CodeGatePending, applied.SDDCode)
 	step := applied.Run.Run
@@ -569,14 +638,14 @@ func TestServeSubprocessApplyAndRunList(t *testing.T) {
 		Schema int                   `json:"schema"`
 		Runs   []observe.RunProgress `json:"runs"`
 	}
-	require.NoError(t, json.Unmarshal(client.call(t, "run/list", nil), &listed))
+	require.NoError(t, json.Unmarshal(client.callScoped(t, "run/list", nil), &listed))
 	require.Equal(t, 1, listed.Schema)
 	require.Len(t, listed.Runs, 2)
 	require.Less(t, listed.Runs[0].ID, listed.Runs[1].ID)
 	require.Contains(t, listed.Runs, observe.RunProgress{
 		ID: step.ID, Kind: "step", Phase: string(step.Phase), State: string(step.State),
 	})
-	chainRun := client.call(t, "run/show", map[string]string{"id": chain[0].ID})
+	chainRun := client.callScoped(t, "run/show", map[string]string{"id": chain[0].ID})
 	require.JSONEq(t, string(sdd.run(t, "run", "show", chain[0].ID, "--json")), string(chainRun))
 	var chainPhase struct {
 		Chains []struct {
@@ -594,39 +663,170 @@ func TestServeSubprocessApplyAndRunList(t *testing.T) {
 
 func checkRefineAndRollback(t *testing.T, sdd subprocessSDD, c *subprocessRPC, post string) {
 	t.Helper()
-	g := readGate(t, c.call(t, "gate/list", map[string]string{"change": "demo"}))
+	g := readGate(t, c.callScoped(t, "gate/list", map[string]string{"change": "demo"}))
 	require.Equal(t, "1", g.Step)
 	require.Equal(t, post, g.Post)
 	require.NotEmpty(t, g.Post)
 	comment := gate.Comment{File: "a.txt", Line: 1, Text: "Уточнить результат"}
-	commentDoc := c.call(t, "gate/comment", map[string]any{
-		"change": g.Change, "step": g.Step, "attempt": g.Attempt, "post": g.Post,
+	commentDoc := c.callScoped(t, "gate/comment", map[string]any{
+		"change": g.Change, "step": g.Step, "attempt": g.Attempt, "post": g.Post, "scopeId": c.scopeID,
 		"file": comment.File, "line": comment.Line, "text": comment.Text,
 	})
 	require.Equal(t, []gate.Comment{comment}, readGate(t, commentDoc).Comments)
-	refinedDoc := c.call(t, "gate/refine", map[string]any{
-		"change": g.Change, "step": g.Step, "attempt": g.Attempt, "post": g.Post, "kind": "code",
+	refinedDoc := c.callScoped(t, "gate/refine", map[string]any{
+		"change": g.Change, "step": g.Step, "attempt": g.Attempt, "post": g.Post, "scopeId": c.scopeID,
+		"kind": "code",
 	})
 	refined := readGate(t, refinedDoc)
 	require.Equal(t, gate.StateRefined, refined.State)
 	require.Equal(t, gate.RefineCode, refined.Refine)
-	worktree := filepath.Join(sdd.root, ".sdd", "wt", "demo")
+	worktree := fixtureChangeWorktree(sdd.root, "demo")
 	require.NoFileExists(t, filepath.Join(worktree, "a.txt"))
 
 	sdd.run(t, "step", "start", g.Change, g.Step)
 	vcstest.Write(t, worktree, map[string]string{"a.txt": "неудачная правка\n"})
 	sdd.run(t, "step", "finish", g.Change, g.Step)
 	addr := map[string]string{"change": g.Change, "step": g.Step}
-	pending := readGate(t, c.call(t, "gate/show", addr))
+	pending := readGate(t, c.callScoped(t, "gate/show", addr))
 	require.Equal(t, g.Attempt+1, pending.Attempt)
 	comment.From = g.Attempt
 	require.Equal(t, []gate.Comment{comment}, pending.Comments)
-	rolledBackDoc := c.call(t, "gate/rollback", map[string]any{
+	rolledBackDoc := c.callScoped(t, "gate/rollback", map[string]any{
 		"change": pending.Change, "step": pending.Step, "attempt": pending.Attempt, "post": pending.Post,
+		"scopeId": c.scopeID,
 	})
 	require.Equal(t, gate.StateRolledBack, readGate(t, rolledBackDoc).State)
 	require.NoFileExists(t, filepath.Join(worktree, "a.txt"))
-	require.JSONEq(t, string(rolledBackDoc), string(c.call(t, "gate/show", addr)))
+	require.JSONEq(t, string(rolledBackDoc), string(c.callScoped(t, "gate/show", addr)))
+}
+
+func TestServeSubprocessNestedProjectScope(t *testing.T) {
+	const (
+		projectPath = "projects/messages"
+		otherPath   = "projects/feed"
+		changePath  = "openspec/changes/search"
+		sharedFile  = "libs/shared.txt"
+		otherFile   = otherPath + "/notes.txt"
+	)
+	repo := vcstest.Init(t, map[string]string{
+		projectPath + "/" + changePath + "/tasks.md":    openTasks,
+		projectPath + "/" + changePath + "/proposal.md": "## Mode\n\ninteractive\n",
+		otherPath + "/" + changePath + "/tasks.md":      openTasks,
+		otherPath + "/" + changePath + "/proposal.md":   "## Mode\n\ninteractive\n",
+		projectPath + "/sdd.yaml":                       "checks:\n  fast:\n    - { name: smoke, run: 'true' }\n",
+		otherPath + "/sdd.yaml":                         "checks:\n  fast:\n    - { name: smoke, run: 'true' }\n",
+		sharedFile:                                      "общая библиотека\n",
+		otherFile:                                       "исходный файл соседнего проекта\n",
+	})
+	installHeldPi(t)
+	localAgent, otherAgent := newHeldPi(t), newHeldPi(t)
+	root := filepath.Join(repo, projectPath)
+	otherRoot := filepath.Join(repo, otherPath)
+	client := newSubprocessSDD(t, root).connect(t, localAgent.env())
+	project := client.bindScope(t)
+	require.Equal(t, root, project.Root)
+	require.Equal(t, repo, project.GitRoot)
+	require.Equal(t, projectPath, project.ProjectPath)
+	client.event(t, initialObservation)
+
+	otherSDD := newSubprocessSDD(t, otherRoot)
+	otherAgent.release(t)
+	otherProc := otherSDD.start(t, otherAgent.env(), "step", "run", "search", "1", "--agent", "pi", "--json")
+	otherBody := otherProc.commandOutput(t, CodeGatePending)
+	var otherRun subprocessRunDoc
+	require.NoError(t, json.Unmarshal(otherBody, &otherRun))
+	require.NotEmpty(t, otherRun.Run.ID)
+	require.NotEmpty(t, otherRun.Run.Post)
+	require.JSONEq(t, `{"schema":1,"runs":[]}`, string(client.callScoped(t, "run/list", nil)))
+	var gates struct {
+		Gates []subprocessGate `json:"gates"`
+	}
+	require.NoError(t, json.Unmarshal(client.callScoped(t, "gate/list", nil), &gates))
+	require.Empty(t, gates.Gates)
+	client.send(t, "foreign", "run/show", map[string]string{"id": otherRun.Run.ID})
+	foreign := client.response(t, "foreign")
+	foreign.failure(t, wire.CodeOperationFailed, "")
+	require.Equal(t, CodeNotFound, foreign.Error.Data.SDDCode)
+
+	client.send(t, "running", "step/run", map[string]string{
+		"change": "search", "step": "1", "agent": "pi", "scopeId": client.scopeID,
+	})
+	localAgent.pid(t)
+	active := waitForActiveRun(t, client, otherRun.Run.ID)
+	worktree := filepath.Join(fixtureScopePath(repo, projectPath), "wt", "search")
+	vcstest.Write(t, worktree, map[string]string{sharedFile: "новая библиотека\n", otherFile: "новый соседний файл\n"})
+	localAgent.release(t)
+	var finished subprocessRunResult
+	require.NoError(t, json.Unmarshal(client.scopedPayload(t, client.response(t, "running").success(t)), &finished))
+	require.Equal(t, CodeGatePending, finished.SDDCode)
+	require.Equal(t, active.ID, finished.Run.Run.ID)
+
+	var listed struct {
+		Runs []observe.RunProgress `json:"runs"`
+	}
+	require.NoError(t, json.Unmarshal(client.callScoped(t, "run/list", nil), &listed))
+	require.Len(t, listed.Runs, 1)
+	require.Equal(t, active.ID, listed.Runs[0].ID)
+	addr := map[string]string{"change": "search", "step": "1"}
+	g := readGate(t, client.callScoped(t, "gate/show", addr))
+	require.Equal(t, g, readGate(t, client.callScoped(t, "gate/list", nil)))
+	require.Equal(t, finished.Run.Run.Post, g.Post)
+	require.NotEqual(t, otherRun.Run.Post, g.Post)
+	waitForPendingGate(t, client, g)
+	files := make([]string, 0, len(g.Files))
+	for _, f := range g.Files {
+		files = append(files, f.Path)
+	}
+	require.ElementsMatch(t, []string{projectPath + "/a.txt", sharedFile, otherFile}, files)
+
+	accepted := readGate(t, client.callScoped(t, "gate/accept", map[string]any{
+		"change": g.Change, "step": g.Step, "attempt": g.Attempt, "post": g.Post, "scopeId": client.scopeID,
+	}))
+	require.Equal(t, gate.StateAccepted, accepted.State)
+	require.FileExists(t, filepath.Join(worktree, projectPath, changePath, "report.md"))
+	require.NoFileExists(t, filepath.Join(worktree, otherPath, changePath, "report.md"))
+	otherGate := readGate(t, otherSDD.run(t, "gate", "show", "search", "1", "--json"))
+	require.Equal(t, gate.StatePending, otherGate.State)
+	require.Equal(t, otherRun.Run.Post, otherGate.Post)
+	client.close(t)
+	for _, msg := range client.events {
+		require.NotContains(t, string(msg.Params), otherRun.Run.Post)
+		require.NotContains(t, string(msg.Params), otherRun.Run.ID)
+	}
+}
+
+func TestServeSubprocessKeepsSelectedArtifactsAfterAliasChange(t *testing.T) {
+	tasks := "## 1. Шаг\n\n- [ ] 1.1 задача\n"
+	repo := vcstest.Init(t, map[string]string{
+		"messages/openspec/changes/message-search/tasks.md": tasks,
+		"feed/openspec/changes/feed-search/tasks.md":        tasks,
+		"messages/features/mail/context.md":                 "Функция сообщений\n",
+		"feed/features/subscriptions/context.md":            "Функция подписок\n",
+	})
+	alias := filepath.Join(repo, "selected")
+	require.NoError(t, os.Symlink("messages", alias))
+	client := newSubprocessSDD(t, alias).connect(t, nil)
+	client.event(t, initialObservation)
+	require.NoError(t, os.Remove(alias))
+	require.NoError(t, os.Symlink("feed", alias))
+
+	client.send(t, "context", "project/context", nil)
+	got := client.response(t, "context")
+	require.Equal(t, wire.CodeScopeConflict, got.Error.Code)
+	for _, tc := range []struct{ method, own, peer string }{
+		{"status", `"message-search"`, `"feed-search"`},
+		{"feature/status", `"mail"`, `"subscriptions"`},
+	} {
+		body := client.call(t, tc.method, nil)
+		require.Contains(t, string(body), tc.own)
+		require.NotContains(t, string(body), tc.peer)
+		var doc struct {
+			Root string `json:"root"`
+		}
+		require.NoError(t, json.Unmarshal(body, &doc))
+		require.Equal(t, alias, doc.Root)
+	}
+	client.close(t)
 }
 
 func TestServeSubprocessFrameExit(t *testing.T) {
@@ -689,16 +889,19 @@ func TestServeSubprocessInterruptsOwnedRun(t *testing.T) {
 			external := sdd.start(t, other.env(), "step", "run", "other", "1", "--agent", "pi", "--json")
 			otherPID := other.pid(t)
 			client := sdd.connect(t, owned.env())
+			client.bindScope(t)
 			var initial struct {
 				Runs []observe.RunProgress `json:"runs"`
 			}
-			require.NoError(t, json.Unmarshal(client.call(t, "run/list", nil), &initial))
+			require.NoError(t, json.Unmarshal(client.callScoped(t, "run/list", nil), &initial))
 			require.Len(t, initial.Runs, 1)
 			otherID := initial.Runs[0].ID
 			require.NotEmpty(t, otherID)
 			client.event(t, initialObservation)
 
-			client.send(t, "running", "step/run", map[string]string{"change": "demo", "step": "1", "agent": "pi"})
+			client.send(t, "running", "step/run", map[string]string{
+				"change": "demo", "step": "1", "agent": "pi", "scopeId": client.scopeID,
+			})
 			ownedPID := owned.pid(t)
 			active := waitForActiveRun(t, client, otherID)
 			if tt.name == "EOF" {
@@ -710,6 +913,7 @@ func TestServeSubprocessInterruptsOwnedRun(t *testing.T) {
 			require.NoError(t, syscall.Kill(otherPID, 0), "сторонний исполнитель был остановлен")
 
 			reconnected := sdd.connect(t, nil)
+			reconnected.bindScope(t)
 			assertInterruptedRun(t, reconnected, active.ID)
 			activeOutside := sdd.run(t, "run", "show", otherID, "--json")
 			var doc subprocessRunDoc
@@ -748,13 +952,15 @@ func stopWithBlockedOutput(t *testing.T, c *subprocessRPC) {
 
 func assertReadableWithGateWaiters(t *testing.T, c *subprocessRPC, id string) {
 	t.Helper()
-	version := map[string]any{"change": "demo", "step": "1", "attempt": 1, "post": "старый снимок"}
+	version := map[string]any{
+		"change": "demo", "step": "1", "attempt": 1, "post": "старый снимок", "scopeId": c.scopeID,
+	}
 	c.send(t, "gate-one", "gate/accept", version)
 	c.send(t, "gate-two", "gate/accept", version)
 	c.send(t, "gate-extra", "gate/accept", version)
 	c.response(t, "gate-extra").failure(t, wire.CodeBusy, "busy")
 	var doc subprocessRunDoc
-	require.NoError(t, json.Unmarshal(c.call(t, "run/show", map[string]string{"id": id}), &doc))
+	require.NoError(t, json.Unmarshal(c.callScoped(t, "run/show", map[string]string{"id": id}), &doc))
 	require.Equal(t, id, doc.Run.ID)
 	require.Equal(t, gate.RunRunning, doc.Run.State)
 }
@@ -762,13 +968,13 @@ func assertReadableWithGateWaiters(t *testing.T, c *subprocessRPC, id string) {
 func assertInterruptedRun(t *testing.T, c *subprocessRPC, id string) {
 	t.Helper()
 	var doc subprocessRunDoc
-	require.NoError(t, json.Unmarshal(c.call(t, "run/show", map[string]string{"id": id}), &doc))
+	require.NoError(t, json.Unmarshal(c.callScoped(t, "run/show", map[string]string{"id": id}), &doc))
 	require.Equal(t, id, doc.Run.ID)
 	require.Equal(t, gate.RunInterrupted, doc.Run.State)
 	require.Equal(t, gate.PhaseDone, doc.Run.Phase)
 	require.True(t, doc.Run.Pending)
 	require.NotEmpty(t, doc.Run.Post)
-	g := readGate(t, c.call(t, "gate/list", map[string]string{"change": "demo"}))
+	g := readGate(t, c.callScoped(t, "gate/list", map[string]string{"change": "demo"}))
 	require.Equal(t, gate.StatePending, g.State)
 	require.Equal(t, doc.Run.Post, g.Post)
 }

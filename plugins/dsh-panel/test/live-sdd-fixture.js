@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -58,6 +59,10 @@ export async function liveFixture(t) {
   await writeFile(join(agentDir, 'pi'), `#!/bin/sh
 if [ "$1" = "--version" ]; then printf '0.84.2\n'; exit; fi
 printf 'результат исполнителя\n' > a.txt
+if [ "$(basename "$PWD")" = messages ] && [ -f ../feed/identity.txt ] && [ -f ../../libs/shared.txt ]; then
+  printf 'правка соседа\n' >> ../feed/identity.txt
+  printf 'правка библиотеки\n' >> ../../libs/shared.txt
+fi
 printf 'прогон\n' >> "$SDD_FIXTURE_STARTED"
 while [ ! -f "$SDD_FIXTURE_RELEASE" ]; do sleep 0.05; done
 if [ -f "$SDD_FIXTURE_FAIL" ]; then exit 7; fi
@@ -67,37 +72,75 @@ if [ -f "$SDD_FIXTURE_FAIL" ]; then exit 7; fi
     const { stdout } = await exec(file, argv, { cwd, env, timeout: 8_000 });
     return stdout;
   };
-  async function project(name) {
-    const root = join(directory, name);
-    const change = 'demo'; // Reuse the key in both sessions so a not-found result cannot mask a routing error.
+  const roots = new Set();
+  async function seedProject(name, gitRoot, projectPath, change, { complete = false } = {}) {
+    const root = join(gitRoot, projectPath);
     const feature = `${name}-feature`;
     const registry = `- [ ] ${change} - Сделать поиск deps: later\n- [ ] later - Добавить фильтры deps: none\n`;
     const registryPath = join(root, 'features', feature, 'tasks.md');
-    const worktree = join(root, '.sdd', 'wt', change);
+    const key = createHash('sha256').update(projectPath).digest('hex');
+    const worktree = join(gitRoot, '.sdd', 'projects-v2', key, 'wt', change);
+    const worktreeProject = join(worktree, projectPath);
+    const mark = complete ? 'x' : ' ';
     const files = {
+      'identity.txt': `${name}\n`,
       [`features/${feature}/context.md`]: `# ${name}\n\nСотрудники ищут письма по теме.\n`,
       [`features/${feature}/tasks.md`]: registry,
       [`openspec/changes/${change}/proposal.md`]: '## Mode\n\ninteractive\n',
-      [`openspec/changes/${change}/tasks.md`]: '## 1. Поиск\n\n- [ ] Добавить поиск\n\n## Review\n\n- [ ] Проверить поиск\n',
+      [`openspec/changes/${change}/tasks.md`]: `## 1. Поиск\n\n- [${mark}] Добавить поиск\n\n## Review\n\n- [${mark}] Проверить поиск\n`,
       'openspec/config.yaml': 'schema: spec-driven\n',
-      'sdd.yaml': "checks:\n  fast:\n    - { name: smoke, run: 'true' }\n",
+      'sdd.yaml': "checks:\n  fast:\n    - { name: smoke, run: 'true' }\n" + (complete ? "  full:\n    - { name: smoke, run: 'true' }\n" : ''),
     };
     for (const [name, content] of Object.entries(files)) {
       const path = join(root, name);
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, content);
     }
+    roots.add(root);
+    const cli = (...args) => command(bin, args, root);
+    return {
+      root, change, feature, worktree, worktreeProject, registry, registryPath, cli,
+      json: async (...args) => JSON.parse(await cli(...args, '--json')),
+      reportPath: join(worktreeProject, 'openspec', 'changes', change, 'report.md'),
+    };
+  }
+
+  async function commitFixture(root) {
     await command('git', ['init', '--quiet', '--template='], root);
     await command('git', ['config', 'user.name', 'Fixture'], root);
     await command('git', ['config', 'user.email', 'fixture@example.invalid'], root);
     await command('git', ['add', '.'], root);
     await command('git', ['commit', '-qm', 'Фикстура'], root);
-    const cli = (...args) => command(bin, args, root);
-    return {
-      root, change, feature, worktree, registry, registryPath, cli,
-      json: async (...args) => JSON.parse(await cli(...args, '--json')),
-      reportPath: join(worktree, 'openspec', 'changes', change, 'report.md'),
-    };
+  }
+
+  async function project(name, options) {
+    const gitRoot = join(directory, name);
+    const seeded = await seedProject(name, gitRoot, '.', 'demo', options);
+    await commitFixture(gitRoot);
+    return seeded;
+  }
+
+  async function historyProject(name) {
+    const root = join(directory, name);
+    await mkdir(root);
+    const script = fileURLToPath(new URL('./browser-fixture.mjs', import.meta.url));
+    // Its Pi supports both real chain links and the local reviewer; reuse the same fixture as the browser cases.
+    const { stdout } = await exec(process.execPath, [script, 'prepare', root, '--history'], {
+      cwd: root, env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 80_000,
+    });
+    roots.add(root);
+    return { root, history: JSON.parse(stdout).history,
+      json: async (...args) => JSON.parse(await command(bin, [...args, '--json'], root)) };
+  }
+
+  async function monorepo() {
+    const gitRoot = join(directory, 'monorepo');
+    const messages = await seedProject('messages', gitRoot, 'projects/messages', 'search');
+    const feed = await seedProject('feed', gitRoot, 'projects/feed', 'search');
+    await mkdir(join(gitRoot, 'libs'));
+    await writeFile(join(gitRoot, 'libs', 'shared.txt'), 'общий код\n');
+    await commitFixture(gitRoot);
+    return { gitRoot, messages, feed };
   }
 
   const subprocess = {
@@ -107,7 +150,7 @@ if [ -f "$SDD_FIXTURE_FAIL" ]; then exit 7; fi
     },
     spawn(spec) {
       assert.deepEqual(spec.argv, [bin, 'serve', '--stdio']);
-      assert.equal(dirname(spec.cwd), directory);
+      assert.ok(roots.has(spec.cwd));
       assert.deepEqual(spec.stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
       const child = spawn(bin, spec.argv.slice(1), { cwd: spec.cwd, stdio: 'pipe', env });
       const stdin = new PassThrough(), stdout = new PassThrough();
@@ -146,7 +189,7 @@ if [ -f "$SDD_FIXTURE_FAIL" ]; then exit 7; fi
     },
   };
   return {
-    bin, processes, project, subprocess,
+    bin, processes, project, historyProject, monorepo, subprocess,
     release: () => writeFile(release, ''),
     releaseWithFailure: async () => { await writeFile(fail, ''); await writeFile(release, ''); },
     executions: async () => (await readFile(started, 'utf8').catch(error => {

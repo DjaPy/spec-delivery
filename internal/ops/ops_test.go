@@ -57,7 +57,7 @@ func TestFeatureAndRunReadErrorsPreserveCause(t *testing.T) {
 	_, err = ws.Start(t.Context(), "demo", "1")
 	require.NoError(t, err)
 	record := gate.NewRunRecord("demo", "1", "pi", "")
-	vcstest.Write(t, root, map[string]string{".sdd/runs/" + record.ID + ".yaml": "[\n"})
+	vcstest.Write(t, ws.Scope().StatePath(), map[string]string{"runs/" + record.ID + ".yaml": "[\n"})
 
 	_, featureErr := ops.FeatureStatus(t.Context(), root, "demo")
 	_, runErr := ops.RunShow(t.Context(), root, record.ID)

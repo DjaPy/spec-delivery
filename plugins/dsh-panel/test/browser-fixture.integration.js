@@ -70,13 +70,18 @@ test('расширенная фикстура даёт три прогона ш�
   const rpc = new SddConnection({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, done });
   const read = (method, params) => rpc.request(method, params, { signal: AbortSignal.timeout(4_000) });
   try {
-    assert.equal((await read('initialize', { protocol: 1 })).root, root);
-    const { runs } = await read('run/list', {});
+    assert.equal((await read('initialize', { protocol: 2 })).root, root);
+    const { scopeId, ...context } = await read('project/context', {});
+    assert.ok(scopeId);
+    assert.deepEqual(context, { root, gitRoot: root, projectPath: '.' });
+    const { runs, scopeId: listScope } = await read('run/list', {});
+    assert.equal(listScope, scopeId);
     assert.deepEqual(runs.filter(run => run.kind === 'step').map(run => run.id).sort(), stepRuns.map(run => run.id).sort());
     assert.deepEqual(runs.filter(run => run.kind === 'chain').map(run => run.id).sort(), chains.map(chain => chain.id).sort());
     let started = 0;
     for (const { change, id } of stepRuns) {
-      const { run } = await read('run/show', { id });
+      const { run, scopeId: runScope } = await read('run/show', { id });
+      assert.equal(runScope, scopeId);
       assert.deepEqual([run.id, run.change, run.state], [id, change, 'pending']);
       const time = Date.parse(run.started);
       assert.ok(time > started, 'each seeded step run starts later than the preceding one');
@@ -84,7 +89,8 @@ test('расширенная фикстура даёт три прогона ш�
     }
     for (const { address, id } of chains) {
       const [name] = address.split('/');
-      const { chains: [shown] } = await read('run/show', { id });
+      const { chains: [shown], scopeId: chainScope } = await read('run/show', { id });
+      assert.equal(chainScope, scopeId);
       assert.deepEqual([shown.address, shown.id, shown.state], [address, id, 'pending']);
       assert.deepEqual(shown.links.map(link => [link.change, link.decision]), [[`${name}-first`, null], [`${name}-second`, null]]);
       assert.ok(shown.links.every(link => link.commit));

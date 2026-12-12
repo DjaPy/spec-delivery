@@ -95,8 +95,40 @@ func (w Workspace) executionProject(ctx context.Context, name string) (Execution
 	if err != nil {
 		return ExecutionProject{}, err
 	}
+	branch := w.repo.ChangeBranchRef(name)
+	if w.chain != nil {
+		branch = w.repo.ChainBranch(w.chain.key)
+	}
+	matches, err := repo.OnBranch(ctx, branch)
+	if err != nil {
+		return ExecutionProject{}, fmt.Errorf("сверить ветку рабочей копии %q: %w", name, err)
+	}
+	if !matches {
+		if w.chain != nil {
+			return ExecutionProject{}, vcs.ErrHeadMovedByChain
+		}
+		return ExecutionProject{}, fmt.Errorf("%w: ожидается %s", vcs.ErrWrongWorktreeBranch, branch)
+	}
+	return w.checkedProjectDirectory(repo)
+}
+
+func (w Workspace) checkedProjectDirectory(repo vcs.Repo) (ExecutionProject, error) {
 	dir := filepath.Join(repo.Dir(), filepath.FromSlash(w.prefix))
-	return ExecutionProject{Dir: dir, Repo: repo}, nil
+	physical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ExecutionProject{}, fmt.Errorf("разрешить каталог проекта %s: %w", dir, err)
+	}
+	if boundaryErr := repo.CheckBoundary(physical); boundaryErr != nil {
+		return ExecutionProject{}, fmt.Errorf("сверить границу рабочей копии: %w", boundaryErr)
+	}
+	path, err := canonicalProjectPath(repo.Dir(), physical)
+	if err != nil {
+		return ExecutionProject{}, err
+	}
+	if path != w.scope.ProjectPath {
+		return ExecutionProject{}, fmt.Errorf("%w: ожидался %s, получен %s", ErrProjectScope, w.scope.ProjectPath, path)
+	}
+	return ExecutionProject{Dir: physical, Repo: repo}, nil
 }
 
 func (e Execution) use(

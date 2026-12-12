@@ -32,7 +32,7 @@ func TestRunFromWorktreeIsSavedInMainTree(t *testing.T) {
 	err = ws.SaveRun(run)
 
 	require.NoError(t, err)
-	assert.FileExists(t, filepath.Join(f.main, ".sdd", "runs", "checks", run.Tree, "fast.yaml"))
+	assert.FileExists(t, filepath.Join(f.state, "runs", "checks", run.Tree, "fast.yaml"))
 	assert.Equal(t, statusBefore, vcstest.Git(t, f.main, "status", "--porcelain", "--ignored"))
 	state, err := ws.Outcome(run.Tree, checks.LevelFast)
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestRunOfSameTreeIsReplaced(t *testing.T) {
 	state, err := f.ws.Outcome(tree, checks.LevelFast)
 	require.NoError(t, err)
 	assert.Equal(t, checks.StatePassed, state)
-	entries, err := os.ReadDir(filepath.Join(f.main, ".sdd", "runs", "checks", tree))
+	entries, err := os.ReadDir(filepath.Join(f.state, "runs", "checks", tree))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, "fast.yaml", entries[0].Name())
@@ -73,7 +73,7 @@ func TestRunOfSameTreeIsReplaced(t *testing.T) {
 func TestOutcomeWithoutRecord(t *testing.T) {
 	f := newStep(t)
 	tree := vcstest.Git(t, f.main, "rev-parse", "HEAD^{tree}")
-	require.NoDirExists(t, filepath.Join(f.main, ".sdd"))
+	require.NoDirExists(t, filepath.Join(f.main, gate.StateDir))
 
 	state, err := f.ws.Outcome(tree, checks.LevelFull)
 
@@ -130,13 +130,15 @@ func TestOutcomeRefusesCorruptRecord(t *testing.T) {
 			tree := vcstest.Git(t, f.main, "rev-parse", "HEAD^{tree}")
 			other := strings.Repeat("a", len(tree))
 			require.NoError(t, f.ws.SaveRun(checks.Run{Level: checks.LevelFast, Tree: tree, State: checks.StatePassed}))
-			record := filepath.Join(".sdd", "runs", "checks", tree, "fast.yaml")
-			vcstest.Write(t, f.main, map[string]string{filepath.ToSlash(record): tt.record(tree, other)})
+			record := filepath.Join("runs", "checks", tree, "fast.yaml")
+			file := filepath.ToSlash(record)
+			vcstest.Write(t, f.state, map[string]string{file: tt.record(tree, other)})
 
 			_, err := f.ws.Outcome(tree, checks.LevelFast)
 
-			require.ErrorAs(t, err, new(project.ReadError))
-			assert.Contains(t, err.Error(), record)
+			var readErr project.ReadError
+			require.ErrorAs(t, err, &readErr)
+			assert.Equal(t, filepath.Join(f.state, record), readErr.Path)
 			assert.Contains(t, err.Error(), tt.want)
 		})
 	}
@@ -150,5 +152,5 @@ func TestRunRefusesBadTree(t *testing.T) {
 
 	require.Error(t, saveErr)
 	require.Error(t, outcomeErr)
-	assert.NoDirExists(t, filepath.Join(f.main, ".sdd", "runs"))
+	assert.NoDirExists(t, filepath.Join(f.state, "runs"))
 }

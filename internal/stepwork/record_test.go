@@ -23,12 +23,13 @@ func TestExecutionRecordDuringLaunch(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ws := fixture(t)
+			runs := filepath.Join(ws.Scope().StatePath(), "runs")
 			agent := scenario(t, []string{"готово"}, false, false)
 			ctx := t.Context()
 			seen := ""
 			agent.observe = func(req agents.Request) {
 				seen = filepath.Base(req.RuntimeDir)
-				require.Equal(t, filepath.Join(ws.Root(), ".sdd", "runs", seen), req.RuntimeDir)
+				require.Equal(t, filepath.Join(runs, seen), req.RuntimeDir)
 				require.FileExists(t, req.ContextFile)
 				record, err := ws.ReadExecution(seen)
 				require.NoError(t, err)
@@ -60,10 +61,10 @@ func TestExecutionRecordDuringLaunch(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, seen, result.Record.ID)
-			require.FileExists(t, filepath.Join(ws.Root(), ".sdd", "runs", "checks", result.Fast.Tree, "fast.yaml"))
+			require.FileExists(t, filepath.Join(runs, "checks", result.Fast.Tree, "fast.yaml"))
 			bad := gate.NewRunRecord("demo", "1", string(agents.Pi), "")
-			file := filepath.Join(ws.Root(), ".sdd", "runs", bad.ID+".yaml")
-			data, readErr := os.ReadFile(filepath.Join(ws.Root(), ".sdd", "runs", seen+".yaml"))
+			file := filepath.Join(runs, bad.ID+".yaml")
+			data, readErr := os.ReadFile(filepath.Join(runs, seen+".yaml"))
 			require.NoError(t, readErr)
 			require.NoError(t, os.WriteFile(file, data, 0o600))
 			_, err = ws.ReadExecution(bad.ID)

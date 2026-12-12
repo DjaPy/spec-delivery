@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -188,7 +189,8 @@ func TestStatusWithOpenWorkNeedsNoGit(t *testing.T) {
 func TestStatusRunInOtherWorkingCopy(t *testing.T) {
 	main := checkedProject(t, readyTasks, true)
 	wt := filepath.Join(vcstest.TempDir(t), "demo")
-	vcstest.Git(t, main, "worktree", "add", "--quiet", "-b", "change/demo", wt)
+	branch := "sdd-v2/change/" + fixtureScopeKey(".") + "/demo"
+	vcstest.Git(t, main, "worktree", "add", "--quiet", "-b", branch, wt)
 	vcstest.Write(t, wt, map[string]string{"b.go": "package a\n"})
 	saveFull(t, wt, checks.StatePassed)
 
@@ -198,6 +200,148 @@ func TestStatusRunInOtherWorkingCopy(t *testing.T) {
 	assert.JSONEq(t, "true", string(inWorktree.Ready))
 	assert.JSONEq(t, "null", string(inMain.Ready))
 	assert.Equal(t, "checks-stale", inMain.Reason)
+}
+
+func TestMonorepoChecksAndReadiness(t *testing.T) {
+	const (
+		messages = "projects/messages"
+		feed     = "projects/feed"
+		tasks    = "openspec/changes/demo/tasks.md"
+	)
+	files := map[string]string{
+		messages + "/openspec/changes/prepare/tasks.md": openTasks,
+		messages + "/src/proof.txt":                     "каталог вызова CLI\n",
+	}
+	for _, projectPath := range []string{messages, feed} {
+		files[projectPath+"/"+tasks] = readyTasks
+		exit := "0"
+		if projectPath == feed {
+			exit = "7"
+		}
+		files[projectPath+"/sdd.yaml"] = fmt.Sprintf(`checks:
+  fast:
+    - {name: fast-local, run: 'pwd -P; exit %[1]s'}
+  full:
+    - {name: full-local, run: 'pwd -P; exit %[1]s'}
+`, exit)
+	}
+	main := vcstest.Init(t, files)
+	messagesRoot, feedRoot := filepath.Join(main, messages), filepath.Join(main, feed)
+	mustRun(t, messagesRoot, "step", "start", "prepare", "1")
+	wt := filepath.Join(fixtureScopePath(main, messages), "wt", "prepare")
+	workProject := filepath.Join(wt, messages)
+	t.Chdir(filepath.Join(workProject, "src"))
+	baseTree := vcstest.Git(t, main, "rev-parse", "HEAD^{tree}")
+	messagesWS, err := gate.Open(t.Context(), messagesRoot)
+	require.NoError(t, err)
+	feedWS, err := gate.Open(t.Context(), feedRoot)
+	require.NoError(t, err)
+
+	for _, level := range []checks.Level{checks.LevelFast, checks.LevelFull} {
+		out, code, err := exec(t, "check", string(level), "--json")
+		require.NoError(t, err, out)
+		require.Equal(t, CodeOK, code)
+		before, err := feedWS.Outcome(baseTree, level)
+		require.NoError(t, err)
+		assert.Equal(t, checks.StateUnchecked, before)
+		if level == checks.LevelFull {
+			ready := statusOf(t, feedRoot)
+			assert.JSONEq(t, "null", string(ready.Ready))
+			assert.Equal(t, "checks-stale", ready.Reason)
+		}
+
+		out, code = run(t, feedRoot, "check", string(level), "--json")
+		require.Equal(t, CodeChecks, code, out)
+		for _, tc := range []struct {
+			ws      gate.Workspace
+			cwd     string
+			outcome checks.State
+		}{
+			{messagesWS, workProject, checks.StatePassed},
+			{feedWS, feedRoot, checks.StateFailed},
+		} {
+			got, err := tc.ws.ReadChecks(baseTree, level)
+			require.NoError(t, err)
+			assert.Equal(t, tc.outcome, got.State)
+			assert.Equal(t, baseTree, got.Tree)
+			assert.Equal(t, baseTree, got.TreeAfter)
+			require.Len(t, got.Checks, 1)
+			assert.Equal(t, tc.cwd, got.Checks[0].Tail)
+			recordPath := filepath.Join(tc.ws.Scope().StatePath(), "runs", "checks", baseTree, string(level)+".yaml")
+			assert.FileExists(t, recordPath)
+		}
+	}
+	assert.JSONEq(t, "true", string(statusOf(t, workProject).Ready))
+	assert.JSONEq(t, "true", string(statusOf(t, messagesRoot).Ready))
+	failed := statusOf(t, feedRoot)
+	assert.JSONEq(t, "false", string(failed.Ready))
+	assert.Equal(t, "checks-failed", failed.Reason)
+	assert.NoDirExists(t, filepath.Join(wt, ".sdd"))
+	assert.Empty(t, vcstest.Git(t, main, "status", "--porcelain"))
+}
+
+func TestCheckUsesSelectedWorktreeAndWholeTree(t *testing.T) {
+	const project = "projects/messages"
+	main := vcstest.Init(t, map[string]string{
+		project + "/openspec/changes/prepare/tasks.md": openTasks,
+		project + "/openspec/changes/demo/tasks.md":    readyTasks,
+		project + "/sdd.yaml":                          "checks:\n  full:\n    - { name: test, run: 'pwd -P' }\n",
+		"libs/shared.txt":                              "основная копия\n",
+	})
+	mainRoot := filepath.Join(main, project)
+	mustRun(t, mainRoot, "step", "start", "prepare", "1")
+	wt := filepath.Join(fixtureScopePath(main, project), "wt", "prepare")
+	workRoot := filepath.Join(wt, project)
+	vcstest.Write(t, wt, map[string]string{"libs/shared.txt": "выбранная копия\n"})
+	repo, err := vcs.Open(t.Context(), wt)
+	require.NoError(t, err)
+	tree, err := repo.Tree(t.Context())
+	require.NoError(t, err)
+	mainTree := vcstest.Git(t, main, "rev-parse", "HEAD^{tree}")
+	require.NotEqual(t, mainTree, tree)
+
+	mustRun(t, workRoot, "check", "full")
+	ws, err := gate.Open(t.Context(), mainRoot)
+	require.NoError(t, err)
+	result, err := ws.ReadChecks(tree, checks.LevelFull)
+	require.NoError(t, err)
+	require.Equal(t, checks.StatePassed, result.State)
+	require.Len(t, result.Checks, 1)
+	require.Equal(t, workRoot, result.Checks[0].Tail)
+	require.Equal(t, "checks-stale", statusOf(t, mainRoot).Reason)
+	require.JSONEq(t, "true", string(statusOf(t, workRoot).Ready))
+}
+
+func TestCheckAndStatusRejectNestedGitInManagedWorktree(t *testing.T) {
+	const project = "projects/messages"
+	main := vcstest.Init(t, map[string]string{
+		project + "/openspec/changes/prepare/tasks.md": openTasks,
+		project + "/openspec/changes/demo/tasks.md":    readyTasks,
+		project + "/sdd.yaml":                          "checks:\n  full:\n    - { name: test, run: 'touch check-executed' }\n",
+	})
+	root := filepath.Join(main, project)
+	mustRun(t, root, "step", "start", "prepare", "1")
+	wt := filepath.Join(fixtureScopePath(main, project), "wt", "prepare")
+	nested := filepath.Join(wt, project)
+	vcstest.Git(t, nested, "init", "--quiet", "--initial-branch=main")
+	vcstest.Commit(t, nested, map[string]string{"foreign.txt": "другое дерево\n"})
+	nestedTree := vcstest.Git(t, nested, "rev-parse", "HEAD^{tree}")
+	ws, err := gate.Open(t.Context(), root)
+	require.NoError(t, err)
+
+	_, code, err := exec(t, "check", "full", "--root", nested)
+	require.Equal(t, CodePreflight, code)
+	require.ErrorIs(t, err, vcs.ErrUnlinkedWorktree)
+	require.NoFileExists(t, filepath.Join(nested, "check-executed"))
+	outcome, err := ws.Outcome(nestedTree, checks.LevelFull)
+	require.NoError(t, err)
+	require.Equal(t, checks.StateUnchecked, outcome)
+
+	_, err = gate.Open(t.Context(), nested)
+	require.ErrorIs(t, err, vcs.ErrUnlinkedWorktree)
+	ready := statusOf(t, nested)
+	require.JSONEq(t, "null", string(ready.Ready))
+	require.Equal(t, "tree-unknown", ready.Reason)
 }
 
 func TestStatusCorruptConfig(t *testing.T) {

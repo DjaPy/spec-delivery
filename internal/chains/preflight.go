@@ -22,10 +22,9 @@ import (
 
 type Prepared struct {
 	Plan   Plan
-	Repo   vcs.Repo
-	Prefix string
 	Base   string
 	Config checks.Config
+	scope  gate.ProjectScope
 }
 
 type baseReader struct {
@@ -73,23 +72,19 @@ func Prepare(ctx context.Context, root string, addr Address) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
-	repo, err := vcs.Open(ctx, root)
+	base, err := gate.OpenChainBase(ctx, root, plan.Base)
 	if err != nil {
-		return Prepared{}, fmt.Errorf("открыть Git для цепочки: %w", err)
+		return Prepared{}, fmt.Errorf("открыть основание цепочки: %w", err)
 	}
-	prefix, err := repo.Prefix(ctx)
+	ws := base.Workspace
+	scope := ws.Scope()
+	reader := baseReader{repo: ws.ChainRepository(), prefix: chainPrefix(scope), base: base.Commit}
+	prepared, err := prepareBase(ctx, reader, plan)
 	if err != nil {
-		return Prepared{}, fmt.Errorf("найти путь проекта в Git: %w", err)
+		return Prepared{}, err
 	}
-	base, err := repo.ResolveCommit(ctx, plan.Base)
-	if err != nil {
-		return Prepared{}, fmt.Errorf("проверить исходный коммит: %w", err)
-	}
-	main, err := repo.MainTree(ctx)
-	if err != nil {
-		return Prepared{}, fmt.Errorf("найти основную рабочую копию: %w", err)
-	}
-	return prepareBase(ctx, baseReader{repo: repo.At(main), prefix: prefix, base: base}, plan)
+	prepared.scope = scope
+	return prepared, nil
 }
 
 func prepareBase(ctx context.Context, reader baseReader, current Plan) (Prepared, error) {
@@ -118,7 +113,7 @@ func prepareBase(ctx context.Context, reader baseReader, current Plan) (Prepared
 	if len(cfg.Fast) == 0 || len(cfg.Full) == 0 {
 		return Prepared{}, PlanError{Path: checks.ConfigFile, Reason: "нужны быстрые и полные проверки"}
 	}
-	return Prepared{Plan: plan, Repo: reader.repo, Prefix: reader.prefix, Base: reader.base, Config: cfg}, nil
+	return Prepared{Plan: plan, Base: reader.base, Config: cfg}, nil
 }
 
 func samePlan(a, b Plan) bool {

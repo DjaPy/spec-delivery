@@ -176,7 +176,7 @@ func (w Workspace) executionSource(ctx context.Context, name string) (executionS
 	_, err := os.Lstat(dir)
 	switch {
 	case err == nil:
-		source, openErr := w.worktreeSource(ctx, name, dir)
+		source, openErr := w.worktreeSource(ctx, name)
 		return source, openErr
 	case !errors.Is(err, fs.ErrNotExist):
 		return executionSource{}, fmt.Errorf("проверить рабочую копию %s: %w", name, err)
@@ -197,11 +197,12 @@ func (w Workspace) executionSource(ctx context.Context, name string) (executionS
 	}, nil
 }
 
-func (w Workspace) worktreeSource(ctx context.Context, name, dir string) (executionSource, error) {
-	if _, err := w.worktreeRepo(ctx, name); err != nil {
+func (w Workspace) worktreeSource(ctx context.Context, name string) (executionSource, error) {
+	checkout, err := w.executionProject(ctx, name)
+	if err != nil {
 		return executionSource{}, err
 	}
-	root, err := project.Open(dir)
+	root, err := project.Open(checkout.Repo.Dir())
 	if err != nil {
 		return executionSource{}, fmt.Errorf("открыть рабочую копию %s: %w", name, err)
 	}

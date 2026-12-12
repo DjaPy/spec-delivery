@@ -138,7 +138,7 @@ func newRecord(prepared Prepared, settings Settings) Record {
 		Address:      prepared.Plan.Address,
 		BaseRef:      prepared.Plan.Base,
 		Base:         prepared.Base,
-		Prefix:       prepared.Prefix,
+		Prefix:       chainPrefix(prepared.scope),
 		Coordination: prepared.Plan.Coordination,
 		Agent:        settings.Agent,
 		Model:        settings.Model,
@@ -150,10 +150,20 @@ func newRecord(prepared Prepared, settings Settings) Record {
 	}
 }
 
+func chainPrefix(scope gate.ProjectScope) string {
+	if scope.ProjectPath == "." {
+		return ""
+	}
+	return scope.ProjectPath + "/"
+}
+
 func Read(ws gate.Workspace, id string) (Record, error) {
 	var record Record
 	if err := ws.ReadChainExecution(id, &record); err != nil {
 		return Record{}, fmt.Errorf("прочитать запись цепочки %q: %w", id, err)
+	}
+	if record.Prefix != chainPrefix(ws.Scope()) {
+		return Record{}, gate.ErrNotChainExecution
 	}
 	if err := record.validate(id); err != nil {
 		return Record{}, fmt.Errorf("испорченная запись цепочки %q: %w", id, err)

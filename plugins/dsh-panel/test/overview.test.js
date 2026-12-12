@@ -5,10 +5,10 @@ import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { createPanel } from '../panel.js';
 
-// Mock only the managed process; the Host still reads real v1 frames.
 async function scriptedOverview(root, reads) {
-  const methods = Object.keys(reads);
-  const replies = new Map(Object.entries({ initialize: { result: { protocol: 1, root, methods } }, ...reads }));
+  const methods = ['project/context', ...Object.keys(reads)];
+  const replies = new Map(Object.entries({ initialize: { result: { protocol: 2, root, methods } },
+    'project/context': { result: { root, gitRoot: root, projectPath: '.', scopeId: 'test-scope' } }, ...reads }));
   const requests = [];
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -53,7 +53,7 @@ async function scriptedOverview(root, reads) {
   const panel = createPanel(ctx, 'sdd');
   try {
     const snapshot = await panel.overview(session, AbortSignal.timeout(1_000));
-    assert.deepEqual(requests.shift(), ['initialize', { protocol: 1 }]);
+    assert.deepEqual(requests.shift(), ['initialize', { protocol: 2 }]);
     assert.deepEqual(requests.map(([method]) => method).sort(), methods.slice().sort());
     for (const [, params] of requests) assert.deepEqual(params, {});
     return snapshot;
@@ -90,19 +90,28 @@ test('Host различает частичный, чужой, недоступн
   const cases = [
     ['свой partial сохраняет строки, неизвестное состояние и предупреждение', withPartial(partial), partial, [issue]],
     ['partial из чужого корня отбрасывается', withPartial(foreign), null, [issue]],
+    ['partial с пустым объектом вместо feature отбрасывается', withPartial({ ...partial, features: [{}] }), null, [issue]],
+    ['partial с null вместо строки реестра отбрасывается', withPartial({ ...partial,
+      features: [{ ...partial.features[0], rows: [null] }] }), null, [issue]],
+    ['вариант без находок и отчёта доступен', { result: { ...partial, features: [{ ...partial.features[0], issues: null }] } },
+      { ...partial, features: [{ ...partial.features[0], issues: null }] }, []],
     ['ответ из чужого корня отбрасывается даже без ошибки sdd', { result: foreign }, null, [{
       part: 'features', code: 'response-schema', message: 'Некорректная схема или корень в ответе sdd.',
     }]],
     ['ошибка без partial оставляет список недоступным', { error: readError }, null, [issue]],
     ['пустой список доступен без предупреждения', { result: empty }, empty, []],
+    ['null вместо feature в успешном ответе не считается пустым списком', { result: { ...empty, features: [null] } }, null, [{
+      part: 'features', code: 'response-schema', message: 'Некорректные данные изменений или продуктовых задач в ответе sdd.',
+    }]],
   ];
   const changes = { schema, root, changes: [] };
   const gates = { schema, root, gates: [] };
   const runs = { schema, runs: [] };
+  const scoped = result => ({ result: { ...result, scopeId: 'test-scope' } });
   for (const [name, reply, features, issues] of cases) {
     await t.test(name, async () => {
       const snapshot = await scriptedOverview(root, {
-        status: { result: changes }, 'feature/status': reply, 'gate/list': { result: gates }, 'run/list': { result: runs },
+        status: { result: changes }, 'feature/status': reply, 'gate/list': scoped(gates), 'run/list': scoped(runs),
       });
       assert.equal(snapshot.root, root);
       assert.deepEqual(snapshot.features, features);

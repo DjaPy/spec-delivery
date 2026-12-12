@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +21,6 @@ import (
 	"github.com/djapy/spec-delivery/internal/model"
 	"github.com/djapy/spec-delivery/internal/project"
 	"github.com/djapy/spec-delivery/internal/stepwork"
-	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 // NotFoundError reports that a named change or feature does not exist in the project.
@@ -70,13 +71,8 @@ func ResolveRoot(flag string) (string, error) {
 	return resolved, nil
 }
 
-// selectChanges returns all active changes or just the named change. If the
-// name is not found, it returns NotFoundError.
-func selectChanges(root string, selection ...string) ([]string, error) {
-	names, err := project.ChangeNames(root)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // The project.ReadError message already includes the path.
-	}
+// selectChanges selects one change or leaves the full list intact.
+func selectChanges(names []string, selection ...string) ([]string, error) {
 	if len(selection) == 0 {
 		return names, nil
 	}
@@ -99,7 +95,11 @@ func Status(ctx context.Context, rootFlag string, selection ...string) (StatusRe
 	if err != nil {
 		return StatusResult{}, err
 	}
-	names, err := selectChanges(root, selection...)
+	names, err := project.ChangeNames(root)
+	if err != nil {
+		return StatusResult{}, err //nolint:wrapcheck // The project.ReadError message already includes the path.
+	}
+	names, err = selectChanges(names, selection...)
 	if err != nil {
 		return StatusResult{}, err
 	}
@@ -108,8 +108,31 @@ func Status(ctx context.Context, rootFlag string, selection ...string) (StatusRe
 		return StatusResult{}, fmt.Errorf("открыть проект: %w", err)
 	}
 	defer dir.Close()
+	return readStatus(ctx, root, dir.FS(), gate.Open, names)
+}
 
-	fsys := dir.FS()
+// WorkspaceLookup may return a zero workspace to read artifacts without Git enrichment.
+type WorkspaceLookup func(context.Context, string) (gate.Workspace, error)
+
+// StatusIn selects and reads changes in the caller's already opened project.
+func StatusIn(
+	ctx context.Context, root string, fsys fs.FS, lookup WorkspaceLookup, selection ...string,
+) (StatusResult, error) {
+	names, err := project.DirectoryNames(fsys, path.Join(project.OpenSpecDir, project.ChangesDir))
+	if err != nil {
+		return StatusResult{}, err //nolint:wrapcheck // The project.ReadError message already includes the path.
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name == project.ArchiveDir })
+	names, err = selectChanges(names, selection...)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	return readStatus(ctx, root, fsys, lookup, names)
+}
+
+func readStatus(
+	ctx context.Context, root string, fsys fs.FS, lookup WorkspaceLookup, names []string,
+) (StatusResult, error) {
 	cfg, err := checks.Load(fsys)
 	if err != nil {
 		return StatusResult{}, fmt.Errorf("%w: %w", ErrRead, err)
@@ -122,7 +145,7 @@ func Status(ctx context.Context, rootFlag string, selection ...string) (StatusRe
 		}
 		changes = append(changes, c)
 	}
-	if err := applyChecks(ctx, root, cfg, changes); err != nil {
+	if err := applyChecks(ctx, root, cfg, changes, lookup); err != nil {
 		return StatusResult{}, err
 	}
 	return StatusResult{Root: root, Changes: changes}, nil
@@ -135,14 +158,20 @@ var fullChecks = map[checks.State]model.FullCheck{
 	checks.StateUnchecked: model.FullUnchecked,
 }
 
-func applyChecks(ctx context.Context, root string, cfg checks.Config, changes []model.Change) error {
+func applyChecks(
+	ctx context.Context,
+	root string,
+	cfg checks.Config,
+	changes []model.Change,
+	lookup WorkspaceLookup,
+) error {
 	var full model.FullCheck
 	for i := range changes {
 		if changes[i].Verdict.Ready != model.ReadyYes {
 			continue
 		}
 		if full == "" {
-			got, err := fullCheck(ctx, root, cfg)
+			got, err := fullCheck(ctx, root, cfg, lookup)
 			if err != nil {
 				return err
 			}
@@ -153,21 +182,21 @@ func applyChecks(ctx context.Context, root string, cfg checks.Config, changes []
 	return nil
 }
 
-func fullCheck(ctx context.Context, root string, cfg checks.Config) (model.FullCheck, error) {
+func fullCheck(ctx context.Context, root string, cfg checks.Config, lookup WorkspaceLookup) (model.FullCheck, error) {
 	if len(cfg.Set(checks.LevelFull)) == 0 {
 		return model.FullMissing, nil
 	}
-	repo, err := vcs.Open(ctx, root)
+	ws, err := lookup(ctx, root)
 	if err != nil {
+		return model.FullTreeUnknown, nil
+	}
+	repo := ws.Checkout()
+	if repo.Dir() == "" {
 		return model.FullTreeUnknown, nil
 	}
 	tree, err := repo.Tree(ctx)
 	if err != nil {
 		return model.FullTreeUnknown, nil
-	}
-	ws, err := gate.Open(ctx, root)
-	if err != nil {
-		return "", fmt.Errorf("открыть состояние: %w", err)
 	}
 	state, err := ws.Outcome(tree, checks.LevelFull)
 	if err != nil {
@@ -192,8 +221,13 @@ func FeatureStatus(ctx context.Context, rootFlag string, selection ...string) (F
 		return FeatureResult{}, fmt.Errorf("открыть проект: %w", err)
 	}
 	defer dir.Close()
+	return FeatureStatusIn(ctx, root, dir.FS(), gate.Open, selection...)
+}
 
-	fsys := dir.FS()
+// FeatureStatusIn selects and reads features in the caller's already opened project.
+func FeatureStatusIn(
+	ctx context.Context, root string, fsys fs.FS, lookup WorkspaceLookup, selection ...string,
+) (FeatureResult, error) {
 	names, err := feature.Names(fsys)
 	if err != nil {
 		return FeatureResult{}, fmt.Errorf("список продуктовых задач: %w", err)
@@ -205,7 +239,7 @@ func FeatureStatus(ctx context.Context, rootFlag string, selection ...string) (F
 		}
 		names = []string{name}
 	}
-	features, readErr := feature.Read(ctx, root, fsys, names)
+	features, readErr := feature.Read(ctx, root, fsys, names, lookup)
 	result := FeatureResult{Root: root, Features: features}
 	if readErr != nil {
 		return result, fmt.Errorf("%w: %w", ErrRead, readErr)
@@ -263,6 +297,7 @@ func GateShow(ctx context.Context, mode GateReadMode, rootFlag, name, step strin
 // RunResult holds a run record for either a step or a chain.
 type RunResult struct {
 	Root  string
+	Scope gate.ProjectScope
 	Step  *gate.RunRecord
 	Chain *chains.Record
 }
@@ -277,9 +312,14 @@ func RunShow(ctx context.Context, rootFlag, id string) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, fmt.Errorf("открыть состояние: %w", err)
 	}
+	return ReadRun(ws, id)
+}
+
+// ReadRun uses the already verified workspace of a stateful caller.
+func ReadRun(ws gate.Workspace, id string) (RunResult, error) {
 	chain, chainErr := chains.Read(ws, id)
 	if chainErr == nil {
-		return RunResult{Root: ws.Root(), Chain: &chain}, nil
+		return RunResult{Root: ws.Root(), Scope: ws.Scope(), Chain: &chain}, nil
 	}
 	if !errors.Is(chainErr, gate.ErrNotChainExecution) {
 		return RunResult{}, fmt.Errorf("%w: %w", ErrRead, chainErr)
@@ -288,7 +328,7 @@ func RunShow(ctx context.Context, rootFlag, id string) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, fmt.Errorf("прочитать прогон: %w", err)
 	}
-	return RunResult{Root: ws.Root(), Step: &record}, nil
+	return RunResult{Root: ws.Root(), Scope: ws.Scope(), Step: &record}, nil
 }
 
 type RunRequest struct {
@@ -301,6 +341,7 @@ type RunRequest struct {
 
 type RunOutcome struct {
 	Root   string
+	Scope  gate.ProjectScope
 	Result stepwork.Result
 }
 
@@ -308,6 +349,17 @@ type RunOutcome struct {
 // empty. Both paths use the guard and checks and retain the result data.
 // Errors retain their original types.
 func Run(ctx context.Context, rootFlag string, req RunRequest) (RunOutcome, error) {
+	return run(ctx, req, func() (gate.Workspace, error) {
+		return OpenGate(ctx, rootFlag, req.Change)
+	})
+}
+
+// RunIn executes using a workspace already verified by the connection.
+func RunIn(ctx context.Context, ws gate.Workspace, req RunRequest) (RunOutcome, error) {
+	return run(ctx, req, func() (gate.Workspace, error) { return ws, nil })
+}
+
+func run(ctx context.Context, req RunRequest, open func() (gate.Workspace, error)) (RunOutcome, error) {
 	id, err := agents.ParseID(req.Agent)
 	if err != nil {
 		return RunOutcome{}, UsageError{Msg: err.Error()}
@@ -315,7 +367,7 @@ func Run(ctx context.Context, rootFlag string, req RunRequest) (RunOutcome, erro
 	if req.Timeout <= 0 {
 		return RunOutcome{}, UsageError{Msg: "--timeout должен быть положительным"}
 	}
-	ws, err := OpenGate(ctx, rootFlag, req.Change)
+	ws, err := open()
 	if err != nil {
 		return RunOutcome{}, err
 	}
@@ -340,7 +392,7 @@ func Run(ctx context.Context, rootFlag string, req RunRequest) (RunOutcome, erro
 		execute = stepwork.Apply
 	}
 	result, runErr := execute(ctx, ws, stepReq)
-	return RunOutcome{Root: ws.Root(), Result: result}, runErr
+	return RunOutcome{Root: ws.Root(), Scope: ws.Scope(), Result: result}, runErr
 }
 
 // Executor selects an agent adapter by ID. Adapters that launch sdd guard
@@ -365,15 +417,25 @@ func OpenGate(ctx context.Context, rootFlag string, selection ...string) (gate.W
 	if err != nil {
 		return gate.Workspace{}, err
 	}
-	if len(selection) > 0 {
-		_, selectErr := selectChanges(root, selection...)
-		if selectErr != nil {
-			return gate.Workspace{}, selectErr
-		}
+	if selectErr := ValidateGateSelection(root, selection...); selectErr != nil {
+		return gate.Workspace{}, selectErr
 	}
 	ws, err := gate.Open(ctx, root)
 	if err != nil {
 		return gate.Workspace{}, fmt.Errorf("открыть состояние: %w", err)
 	}
 	return ws, nil
+}
+
+// ValidateGateSelection shares CLI change selection with a caller that already owns a workspace.
+func ValidateGateSelection(root string, selection ...string) error {
+	if len(selection) == 0 {
+		return nil
+	}
+	names, err := project.ChangeNames(root)
+	if err != nil {
+		return err //nolint:wrapcheck // The project.ReadError message already includes the path.
+	}
+	_, err = selectChanges(names, selection...)
+	return err
 }

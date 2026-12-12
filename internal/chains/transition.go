@@ -73,7 +73,7 @@ func (r *session) transitionTree(
 
 func (r *session) finishTransition(ctx context.Context) error {
 	p := *r.record.Transition
-	branch := vcs.ChainBranch(r.key)
+	branch := r.repo.ChainBranch(r.key)
 	head, err := r.localHead(ctx)
 	if err != nil {
 		return fmt.Errorf("сверить ветку для перехода: %w", err)
@@ -121,7 +121,7 @@ func (r *session) checkRemoteTransition(ctx context.Context, target string) erro
 	if r.record.Coordination != Origin {
 		return nil
 	}
-	branch := vcs.ChainBranch(r.key)
+	branch := r.repo.ChainBranch(r.key)
 	tip, err := r.repo.RemoteChain(ctx, branch)
 	if err != nil {
 		return fmt.Errorf("сверить origin перед изменением файлов: %w", err)

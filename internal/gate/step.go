@@ -81,10 +81,11 @@ func (w Workspace) start(ctx context.Context, name, step string) (View, error) {
 	if err != nil {
 		return View{}, fmt.Errorf(stepErr, step, name, err)
 	}
-	repo, err := w.worktreeRepo(ctx, name)
+	checkout, err := w.executionProject(ctx, name)
 	if err != nil {
 		return View{}, err
 	}
+	repo := checkout.Repo
 	g, err := w.read(ctx, name, step)
 	if err != nil {
 		return View{}, err
@@ -178,8 +179,14 @@ func sectionToStart(data []byte, step string) (model.Section, error) {
 func (w Workspace) startTasks(ctx context.Context, name string) ([]byte, error) {
 	tasks := w.tasksPath(name)
 	wtPath := w.worktreePath(name)
-	if _, err := os.Stat(wtPath); err == nil {
-		return readWorktreeFile(wtPath, tasks)
+	if _, err := os.Lstat(wtPath); err == nil {
+		checkout, verifyErr := w.executionProject(ctx, name)
+		if verifyErr != nil {
+			return nil, verifyErr
+		}
+		return readWorktreeFile(checkout.Repo.Dir(), tasks)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf(worktreeErr, wtPath, err)
 	}
 	base, err := w.repo.ChangeBase(ctx, name)
 	if err != nil {
@@ -405,12 +412,19 @@ func (w Workspace) checkName(ctx context.Context, name string) error {
 }
 
 func (w Workspace) begin(ctx context.Context, name string) (func(), error) {
-	return w.beginWithLock(ctx, name, w.lock)
+	return w.beginWithLock(ctx, name, w.lockStep)
 }
 
 // Validate the change name and set up .sdd/ with its own .gitignore before
 // locking: the name is used in both a path under .sdd/ and a Git ref.
-func (w Workspace) beginWithLock(ctx context.Context, name string, lock func(string) (func(), error)) (func(), error) {
+func (w Workspace) beginWithLock(
+	ctx context.Context, name string, lock func(context.Context, string) (func(), error),
+) (func(), error) {
+	if w.verifyBinding != nil {
+		if err := w.verifyBinding(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := w.checkName(ctx, name); err != nil {
 		return nil, err
 	}
@@ -420,17 +434,17 @@ func (w Workspace) beginWithLock(ctx context.Context, name string, lock func(str
 	if err := w.checkLinks(name); err != nil {
 		return nil, err
 	}
-	return lock(name)
+	return lock(ctx, name)
 }
 
 func (w Workspace) beginStep(ctx context.Context, name, step string) (func(), error) {
-	return w.beginStepWithLock(ctx, name, step, w.lock)
+	return w.beginStepWithLock(ctx, name, step, w.lockStep)
 }
 
 func (w Workspace) beginStepWithLock(
 	ctx context.Context,
 	name, step string,
-	lock func(string) (func(), error),
+	lock func(context.Context, string) (func(), error),
 ) (func(), error) {
 	unlock, err := w.beginWithLock(ctx, name, lock)
 	if err != nil {

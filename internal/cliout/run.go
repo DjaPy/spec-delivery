@@ -3,6 +3,7 @@ package cliout
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -66,7 +67,7 @@ var runPhaseText = map[gate.Phase]string{
 	gate.PhaseFull: "полные проверки", gate.PhaseDone: "итог",
 }
 
-func Run(out io.Writer, r gate.RunRecord) error {
+func Run(out io.Writer, state string, r gate.RunRecord) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "Выполнение %s: %s (%s)\n", r.ID, runStateText[r.State], runPhaseText[r.Phase])
 	fmt.Fprintf(&text, "Изменение %s, исполнитель %s\n", OneLine(r.Change), OneLine(r.Agent))
@@ -80,14 +81,14 @@ func Run(out io.Writer, r gate.RunRecord) error {
 	if !r.Finished.IsZero() {
 		fmt.Fprintf(&text, "Окончание: %s\n", r.Finished.UTC().Format(time.RFC3339))
 	}
-	runDetails(&text, r)
+	runDetails(&text, state, r)
 	if _, err := io.WriteString(out, text.String()); err != nil {
 		return fmt.Errorf("вывести запись выполнения: %w", err)
 	}
 	return nil
 }
 
-func runDetails(text *strings.Builder, r gate.RunRecord) {
+func runDetails(text *strings.Builder, state string, r gate.RunRecord) {
 	if r.Pre != "" {
 		fmt.Fprintf(text, "Исходный снимок: %s\n", r.Pre)
 	}
@@ -101,7 +102,8 @@ func runDetails(text *strings.Builder, r gate.RunRecord) {
 		fmt.Fprintf(text, "Полные проверки: %s (%s)\n", r.Full.State, r.Full.Tree)
 	}
 	if r.Review {
-		fmt.Fprintf(text, "Проверяющие: .sdd/runs/%s/review.yaml\n", r.ID)
+		review := filepath.Join(state, "runs", r.ID, "review.yaml")
+		fmt.Fprintf(text, "Проверяющие: %s\n", OneLine(review))
 	}
 	if r.Pending && r.State != gate.RunPending {
 		text.WriteString("Сохранена приёмка, требуется решение человека.\n")

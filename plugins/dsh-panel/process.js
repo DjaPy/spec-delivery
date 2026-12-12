@@ -1,4 +1,5 @@
-import { isAbsolute } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { isAbsolute, relative, sep } from 'node:path';
 
 const graceMs = 8_000;
 
@@ -23,6 +24,21 @@ export function sessionTarget(ctx, session) {
   // The process keeps its policy snapshot. A policy change requires a new process.
   const key = JSON.stringify([session.id, cwd, policy.mode, policy.workspaceRoot]);
   return { sessionId: session.id, cwd, policy, key };
+}
+
+export async function writeRestriction(policy, gitRoot) {
+  if (policy.mode === 'read-only') {
+    return new PanelError('read-only', 'Режим сессии запрещает запуск и решения гейта.');
+  }
+  if (policy.mode !== 'workspace-write') return null;
+  const paths = await Promise.all([realpath(policy.workspaceRoot), realpath(gitRoot)]).catch(() => null);
+  if (!paths) return null;
+  const [writableRoot, git] = paths;
+  const path = relative(writableRoot, git);
+  if (isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`)) {
+    return new PanelError('sandbox-write-blocked', `Песочница разрешает запись в ${writableRoot}, но хранилище SDD и рабочие копии находятся в корне Git ${git} за его пределами.`);
+  }
+  return null;
 }
 
 export async function spawnSdd(ctx, executable, target, signal) {

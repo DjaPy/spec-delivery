@@ -7,8 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-
-	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 type DocumentWorktree struct {
@@ -34,17 +32,8 @@ func (w Workspace) DocumentWorktree(ctx context.Context, name string) (DocumentW
 	case !info.IsDir():
 		return DocumentWorktree{}, ErrStateLink
 	}
-	repo, err := w.worktreeRepo(ctx, name)
-	if err != nil {
+	if _, err := w.executionProject(ctx, name); err != nil {
 		return DocumentWorktree{}, err
-	}
-	branch := vcs.BranchRef(name)
-	matches, err := repo.OnBranch(ctx, branch)
-	if err != nil {
-		return DocumentWorktree{}, fmt.Errorf("сверить ветку рабочей копии %q: %w", name, err)
-	}
-	if !matches {
-		return DocumentWorktree{}, fmt.Errorf("рабочая копия %q открыта вне ветки %q", dir, vcs.Branch(name))
 	}
 	return DocumentWorktree{Root: dir, Prefix: w.prefix}, nil
 }

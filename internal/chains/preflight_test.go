@@ -4,10 +4,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/djapy/spec-delivery/internal/agents"
+	"github.com/djapy/spec-delivery/internal/gate"
 	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
@@ -45,6 +48,32 @@ func TestPrepareReadsBase(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, vcstest.Git(t, root, "rev-parse", "HEAD"), prepared.Base)
 	require.Len(t, prepared.Plan.Links, 2)
+	assert.NoDirExists(t, filepath.Join(root, ".sdd"))
+}
+
+func TestPrepareResolvesBaseInSelectedCheckout(t *testing.T) {
+	addr := Address{Feature: "mail", Name: "search"}
+	paths := [2]string{"projects/left", "projects/right"}
+	root := scopedChainFixture(t, addr, Local, paths)
+	linked := filepath.Join(vcstest.TempDir(t), "linked")
+	vcstest.Git(t, root, "worktree", "add", "--detach", linked, "main")
+	left := filepath.Join(linked, paths[0])
+	file := filepath.Join(paths[0], addr.Path())
+	plan := strings.Replace(chainFixture(addr)[addr.Path()], "Base: main", "Base: HEAD", 1)
+	vcstest.Commit(t, linked, map[string]string{file: plan})
+	base := vcstest.Git(t, linked, "rev-parse", "HEAD")
+	assert.NotEqual(t, base, vcstest.Git(t, root, "rev-parse", "HEAD"))
+
+	ctx := t.Context()
+	prepared, err := Prepare(ctx, left, addr)
+	require.NoError(t, err)
+	assert.Equal(t, base, prepared.Base)
+	assert.Equal(t, paths[0], prepared.scope.ProjectPath)
+
+	other, err := Open(ctx, filepath.Join(root, paths[1]), nil)
+	require.NoError(t, err)
+	_, err = other.Start(ctx, prepared, Settings{Agent: agents.Pi, Timeout: time.Second})
+	require.ErrorIs(t, err, gate.ErrProjectScope)
 	assert.NoDirExists(t, filepath.Join(root, ".sdd"))
 }
 

@@ -32,6 +32,8 @@ const (
 	stderrTailSize = 2 << 10
 )
 
+const projectBranchSpace = "sdd-v2/" + branchSpace
+
 var hashLengths = []int{40, 64}
 
 const (
@@ -67,7 +69,9 @@ const (
 	flagGlobal         = "--global"
 	flagIncludes       = "--includes"
 	flagSystem         = "--system"
-	flagRefFormat      = "--format=%(objectname) %(refname)"
+	flagRefFormat      = "--format=%(objectname) %(refname) %(symref)"
+	flagNoDeref        = "--no-deref"
+	flagNoRecurse      = "--no-recurse"
 	flagCommonDir      = "--git-common-dir"
 	flagPathAbsolute   = "--path-format=absolute"
 	flagOthers         = "--others"
@@ -151,9 +155,12 @@ var (
 	ErrNotRepo      = PreflightError{"каталог не внутри рабочего дерева git"}
 	ErrNoHead       = PreflightError{"в репозитории нет ни одного коммита"}
 	ErrBadName      = PreflightError{"имя не годится для ветки git"}
-	ErrNotCommitted = PreflightError{"change не закоммичен: его tasks.md нет в коммите, от которого строится worktree"}
-	ErrBranchBusy   = PreflightError{"ветка change'а уже выбрана в другом рабочем дереве"}
-	ErrLostWorktree = PreflightError{
+	ErrNotCommitted = PreflightError{
+		"change не закоммичен: его tasks.md нет в коммите, от которого строится worktree",
+	}
+	ErrBranchBusy          = PreflightError{"ветка change'а уже выбрана в другом рабочем дереве"}
+	ErrWrongWorktreeBranch = PreflightError{"рабочая копия открыта вне ветки изменения"}
+	ErrLostWorktree        = PreflightError{
 		"каталога worktree change'а нет: незакрытую попытку закроет sdd step abort, " +
 			"а git worktree prune освободит ветку для нового step start",
 	}
@@ -191,10 +198,11 @@ func (e Error) Error() string {
 func (e Error) Unwrap() error { return e.Err }
 
 type Repo struct {
-	bin    string
-	dir    string
-	env    []string
-	config []string
+	bin        string
+	dir        string
+	env        []string
+	config     []string
+	projectKey string
 }
 
 func Open(ctx context.Context, dir string) (Repo, error) {
@@ -273,6 +281,12 @@ func (r Repo) At(dir string) Repo {
 	return r
 }
 
+// WithProject scopes change branches to a caller-supplied 64-digit hex project key.
+func (r Repo) WithProject(key string) Repo {
+	r.projectKey = key
+	return r
+}
+
 // MainTree returns the first entry in the worktree list. --git-common-dir
 // points to the .git directory, which need not be inside the main worktree.
 func (r Repo) MainTree(ctx context.Context) (string, error) {
@@ -325,7 +339,7 @@ func (r Repo) CheckRefName(ctx context.Context, name string) error {
 	if name == empty || strings.Contains(name, pathSep) {
 		return ErrBadName
 	}
-	ref := BranchRef(name)
+	ref := r.ChangeBranchRef(name)
 	_, err := r.output(ctx, nil, cmdCheckRefFormat, ref)
 	if _, ok := errors.AsType[*exec.ExitError](err); ok {
 		return ErrBadName
@@ -337,6 +351,18 @@ func Branch(change string) string { return branchSpace + change }
 
 func BranchRef(change string) string {
 	branch := Branch(change)
+	return branchRefs + branch
+}
+
+func (r Repo) ChangeBranch(name string) string {
+	if r.projectKey == empty {
+		return Branch(name)
+	}
+	return projectBranchSpace + r.projectKey + pathSep + name
+}
+
+func (r Repo) ChangeBranchRef(name string) string {
+	branch := r.ChangeBranch(name)
 	return branchRefs + branch
 }
 
@@ -355,18 +381,33 @@ func ValidHash(hash string) bool {
 }
 
 func (r Repo) Refs(ctx context.Context, prefix string) (map[string]string, error) {
+	return r.listRefs(ctx, prefix, false)
+}
+
+// ObservedRefs is for change detection, not for resolving execution state.
+func (r Repo) ObservedRefs(ctx context.Context, prefix string) (map[string]string, error) {
+	return r.listRefs(ctx, prefix, true)
+}
+
+func (r Repo) listRefs(ctx context.Context, prefix string, allowSymbolic bool) (map[string]string, error) {
 	out, err := r.output(ctx, nil, cmdForEachRef, flagRefFormat, flagEndOfOptions, prefix)
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(string(out))
-	lines := strings.Split(text, lineSep)
+	lines := strings.Split(strings.TrimSuffix(string(out), lineSep), lineSep)
 	refs := make(map[string]string, len(lines))
 	for _, line := range lines {
-		hash, ref, ok := strings.Cut(line, argSep)
-		if ok {
-			refs[ref] = hash
+		if line == empty {
+			continue
 		}
+		fields := strings.Split(line, argSep)
+		if len(fields) != 3 || !ValidHash(fields[0]) {
+			return nil, errors.New("некорректный список ссылок Git")
+		}
+		if !allowSymbolic && fields[2] != empty {
+			return nil, fmt.Errorf("%w: %s", ErrSymbolicRef, fields[1])
+		}
+		refs[fields[1]] = fields[0]
 	}
 	return refs, nil
 }

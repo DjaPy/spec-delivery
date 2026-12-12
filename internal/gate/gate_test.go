@@ -18,21 +18,23 @@ import (
 )
 
 type fixture struct {
-	ws   gate.Workspace
-	main string
-	wt   string
+	ws    gate.Workspace
+	main  string
+	state string
+	wt    string
 }
 
 // newFixture creates a repository with the demo change and its tasks.md
-// committed. The first step creates the worktree at .sdd/wt/demo.
+// committed. The first step creates the worktree in the project's state.
 func newFixture(t *testing.T, tasks string) fixture {
 	t.Helper()
 	files := map[string]string{"openspec/changes/demo/tasks.md": tasks, "a.go": "package a\n"}
 	main := vcstest.Init(t, files)
 	ws, err := gate.Open(t.Context(), main)
 	require.NoError(t, err)
-	wt := filepath.Join(main, ".sdd", "wt", "demo")
-	return fixture{ws: ws, main: main, wt: wt}
+	state := ws.Scope().StatePath()
+	wt := filepath.Join(state, "wt", "demo")
+	return fixture{ws: ws, main: main, state: state, wt: wt}
 }
 
 func newStep(t *testing.T) fixture {
@@ -67,6 +69,10 @@ func (f fixture) read(t *testing.T, name string) string {
 	data, err := os.ReadFile(filepath.Join(f.wt, filepath.FromSlash(name)))
 	require.NoError(t, err)
 	return string(data)
+}
+
+func (f fixture) snapshotRef(suffix string) string {
+	return "refs/sdd-v2/projects/" + f.ws.Scope().Key + "/" + suffix
 }
 
 func swapGit(t *testing.T, wt string) {
@@ -118,7 +124,17 @@ func TestOpenInsideWorktreeDirRefusesForeign(t *testing.T) {
 			want: vcs.ErrSwappedGit,
 		},
 		{
-			name: "каталог, которого основной репозиторий не знает",
+			name: "каталог в области проекта, которого основной репозиторий не знает",
+			setup: func(f fixture, t *testing.T) string {
+				evil := filepath.Join(f.state, "wt", "evil")
+				require.NoError(t, os.MkdirAll(evil, 0o755))
+				vcstest.Git(t, evil, "init", "--quiet")
+				return evil
+			},
+			want: gate.ErrForeignWorktree,
+		},
+		{
+			name: "старый каталог, которого основной репозиторий не знает",
 			setup: func(f fixture, t *testing.T) string {
 				evil := filepath.Join(f.main, ".sdd", "wt", "evil")
 				require.NoError(t, os.MkdirAll(evil, 0o755))
@@ -319,7 +335,7 @@ func TestFinishAgainReplacesPost(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Attempt.Post, second.Attempt.Post)
 	assert.Equal(t, first.Attempt.Number, second.Attempt.Number)
-	ref := vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/1/post")
+	ref := vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/1/post"))
 	assert.Equal(t, second.Attempt.Post, ref)
 }
 
@@ -358,9 +374,9 @@ func TestRetryAfterRollbackKeepsEarlierSnapshots(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 2, second.Attempt.Number)
-	assert.Equal(t, first.Attempt.Pre, vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/1/pre"))
-	assert.Equal(t, first.Attempt.Post, vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/1/post"))
-	assert.Equal(t, second.Attempt.Pre, vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/2/pre"))
+	assert.Equal(t, first.Attempt.Pre, vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/1/pre")))
+	assert.Equal(t, first.Attempt.Post, vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/1/post")))
+	assert.Equal(t, second.Attempt.Pre, vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/2/pre")))
 }
 
 func TestRefineCarriesKindAndComments(t *testing.T) {
@@ -621,32 +637,35 @@ func TestCommentFormat(t *testing.T) {
 func TestStateMustBeOwnDirectory(t *testing.T) {
 	cases := []struct {
 		name  string
-		setup func(t *testing.T, main string)
+		setup func(t *testing.T, f fixture)
 		want  error
 	}{
 		{
 			name: "ссылка .sdd за пределы репозитория",
-			setup: func(t *testing.T, main string) {
+			setup: func(t *testing.T, f fixture) {
 				outside := t.TempDir()
-				require.NoError(t, os.Symlink(outside, filepath.Join(main, ".sdd")))
+				require.NoError(t, os.Symlink(outside, filepath.Join(f.main, gate.StateDir)))
 			},
 			want: gate.ErrStateLink,
 		},
 		{
 			name: "состояние пришло из коммита",
-			setup: func(t *testing.T, main string) {
-				state := ".sdd/gates/demo/1/gate.yaml"
-				vcstest.Commit(t, main, map[string]string{state: "attempts: []\n"})
+			setup: func(t *testing.T, f fixture) {
+				state, err := filepath.Rel(f.main, f.state)
+				require.NoError(t, err)
+				marker := filepath.ToSlash(filepath.Join(state, "project-path"))
+				gateFile := filepath.ToSlash(filepath.Join(state, "gates", "demo", "1", "gate.yaml"))
+				vcstest.Commit(t, f.main, map[string]string{marker: ".\n", gateFile: "attempts: []\n"})
 			},
 			want: gate.ErrStateTracked,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			main := vcstest.Init(t, map[string]string{"openspec/changes/demo/tasks.md": "## 1. Шаг\n\n- [ ] 1.1\n"})
-			tc.setup(t, main)
+			f := newStep(t)
+			tc.setup(t, f)
 
-			_, err := gate.Open(t.Context(), main)
+			_, err := gate.Open(t.Context(), f.main)
 
 			require.ErrorIs(t, err, tc.want)
 		})
@@ -682,7 +701,7 @@ func TestUnknownStepAnswersNotFound(t *testing.T) {
 
 func TestAcceptIsRepeatableAfterSaveFailure(t *testing.T) {
 	f := newPending(t)
-	gateFile := filepath.Join(f.main, ".sdd", "gates", "demo", "1", "gate.yaml")
+	gateFile := filepath.Join(f.state, "gates", "demo", "1", "gate.yaml")
 	pending, err := os.ReadFile(gateFile)
 	require.NoError(t, err)
 	_, err = f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора")
@@ -881,10 +900,10 @@ func TestUntrackedListsLiveInRefs(t *testing.T) {
 	require.NoError(t, err)
 	assert.DirExists(t, filepath.Join(f.wt, tabbed))
 	assert.NoFileExists(t, filepath.Join(f.wt, tabbed, "b.go"))
-	state, err := os.ReadFile(filepath.Join(f.main, ".sdd", "gates", "demo", "1", "gate.yaml"))
+	state, err := os.ReadFile(filepath.Join(f.state, "gates", "demo", "1", "gate.yaml"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(state), "build.log")
-	ignored := vcstest.Git(t, f.main, "cat-file", "blob", "refs/sdd/demo/1/2/ignored")
+	ignored := vcstest.Git(t, f.main, "cat-file", "blob", f.snapshotRef("demo/1/2/ignored"))
 	assert.Equal(t, "build.log", ignored)
 }
 
@@ -917,7 +936,7 @@ func TestRetryStartDoesNotDuplicateCarriedComments(t *testing.T) {
 	_, err = f.ws.Decide(t.Context(), "demo", "1", gate.StateRefined, gate.RefineCode)
 	require.NoError(t, err)
 	// The interrupted start carried the comment forward but did not save the gate.
-	commentsFile := filepath.Join(f.main, ".sdd", "gates", "demo", "1", "comments.yaml")
+	commentsFile := filepath.Join(f.state, "gates", "demo", "1", "comments.yaml")
 	data, err := os.ReadFile(commentsFile)
 	require.NoError(t, err)
 	leftover := string(data) + "- attempt: 2\n  from: 1\n  file: a.go\n  line: 1\n  text: проверить\n"
@@ -951,37 +970,113 @@ func TestCarriedCommentsAreMarkedInReport(t *testing.T) {
 	assert.Contains(t, report, "- `old.go:1` не так (из попытки 1)")
 }
 
-func TestMonorepoProject(t *testing.T) {
-	tasks := "## 1. Первый\n\n- [ ] 1.1 задача\n\n## 2. Второй\n\n- [ ] 2.1 задача\n"
-	main := vcstest.Init(t, map[string]string{
-		"proj/openspec/changes/demo/tasks.md": tasks,
-		"proj/a.go":                           "package a\n",
-		"other/b.go":                          "package b\n",
-	})
-	ws, err := gate.Open(t.Context(), filepath.Join(main, "proj"))
-	require.NoError(t, err)
-	wt := filepath.Join(main, ".sdd", "wt", "demo")
+func TestMonorepoProjectDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		state  gate.State
+		refine gate.Refine
+		reason string
+	}{
+		{state: gate.StateAccepted, reason: "проверка монорепозитория"},
+		{state: gate.StateRefined, refine: gate.RefineCode},
+		{state: gate.StateRolledBack},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			ctx := t.Context()
+			const (
+				tasks    = "openspec/changes/search/tasks.md"
+				report   = "openspec/changes/search/report.md"
+				messages = "projects/messages"
+				feed     = "projects/feed"
+				lib      = "libs/index.txt"
+				neighbor = feed + "/index.txt"
+				added    = feed + "/index-test.txt"
+			)
+			main := vcstest.Init(t, map[string]string{
+				messages + "/" + tasks: "## 1. Поиск сообщений\n\n- [ ] 1.1 задача\n",
+				feed + "/" + tasks:     "## 1. Поиск ленты\n\n- [ ] 1.1 задача\n",
+				lib:                    "общий индекс\n",
+				neighbor:               "индекс ленты\n",
+			})
+			ws, err := gate.Open(ctx, filepath.Join(main, messages))
+			require.NoError(t, err)
+			sibling, err := gate.Open(ctx, filepath.Join(main, feed))
+			require.NoError(t, err)
+			siblingStart, err := sibling.Start(ctx, "search", "1")
+			require.NoError(t, err)
+			vcstest.Write(t, siblingStart.Worktree, map[string]string{neighbor: "собственная правка ленты\n"})
+			siblingBefore, err := sibling.Finish(ctx, "search", "1")
+			require.NoError(t, err)
+			siblingRepo, err := vcs.Open(ctx, siblingStart.Worktree)
+			require.NoError(t, err)
+			siblingTree, err := siblingRepo.Tree(ctx)
+			require.NoError(t, err)
+			mainBefore := vcstest.Git(t, main, "status", "--porcelain")
 
-	started, err := ws.Start(t.Context(), "demo", "1")
-	require.NoError(t, err)
-	assert.Equal(t, wt, started.Worktree)
-	vcstest.Write(t, wt, map[string]string{"proj/a.go": "package a // шаг\n"})
-	finished, err := ws.Finish(t.Context(), "demo", "1")
-	require.NoError(t, err)
-	assert.Equal(t, "proj/openspec/changes/demo/tasks.md", finished.Attempt.Findings[0].File)
-	_, err = ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка монорепозитория")
-	require.NoError(t, err)
+			started, err := ws.Start(ctx, "search", "1")
+			require.NoError(t, err)
+			require.NotEqual(t, siblingStart.Worktree, started.Worktree)
+			assert.Equal(t, "1. Поиск сообщений", started.Gate.Heading)
+			wt := started.Worktree
+			vcstest.Write(t, wt, map[string]string{lib: "новый общий индекс\n", added: "новый тест\n"})
+			require.NoError(t, os.Remove(filepath.Join(wt, neighbor)))
+			inside, err := gate.Open(ctx, filepath.Join(wt, messages))
+			require.NoError(t, err)
+			finished, err := inside.Finish(ctx, "search", "1")
+			require.NoError(t, err)
+			require.Len(t, finished.Attempt.Findings, 1)
+			assert.Equal(t, messages+"/"+tasks, finished.Attempt.Findings[0].File)
+			shown, err := ws.Show(ctx, "search", "1")
+			require.NoError(t, err)
+			paths := make([]string, 0, len(shown.Files))
+			for _, f := range shown.Files {
+				paths = append(paths, f.Path)
+			}
+			assert.ElementsMatch(t, []string{lib, neighbor, added}, paths)
+			assert.Equal(t, finished.Attempt.Post, shown.Attempt.Post)
 
-	_, err = ws.Start(t.Context(), "demo", "2")
-	require.NoError(t, err)
-	vcstest.Write(t, wt, map[string]string{"proj/c.go": "package a\n"})
-	_, err = ws.Finish(t.Context(), "demo", "2")
-	require.NoError(t, err)
-	_, err = ws.Decide(t.Context(), "demo", "2", gate.StateRolledBack, "")
-	require.NoError(t, err)
+			vcstest.Write(t, wt, map[string]string{lib: "правка после показа diff\n"})
+			_, err = ws.DecideWithReason(ctx, "search", "1", tc.state, tc.refine, tc.reason)
+			var diverged vcs.DivergedError
+			require.ErrorAs(t, err, &diverged)
+			assert.Equal(t, []string{lib}, diverged.Files)
+			assert.Equal(t, "правка после показа diff\n", fixture{wt: wt}.read(t, lib))
+			stillPending, err := ws.Show(ctx, "search", "1")
+			require.NoError(t, err)
+			assert.Equal(t, shown, stillPending)
+			vcstest.Write(t, wt, map[string]string{lib: "новый общий индекс\n"})
 
-	assert.FileExists(t, filepath.Join(wt, "proj", "openspec", "changes", "demo", "report.md"))
-	assert.NoFileExists(t, filepath.Join(wt, "proj", "c.go"))
+			decided, err := ws.DecideWithReason(ctx, "search", "1", tc.state, tc.refine, tc.reason)
+			require.NoError(t, err)
+			assert.Equal(t, tc.state, decided.Attempt.State)
+			repo, err := vcs.Open(ctx, wt)
+			require.NoError(t, err)
+			originReport := messages + "/" + report
+			if tc.state == gate.StateAccepted {
+				diff, diffErr := repo.Diverged(ctx, shown.Attempt.Post)
+				require.NoError(t, diffErr)
+				assert.Equal(t, []string{originReport}, diff)
+				written := fixture{wt: wt}.read(t, originReport)
+				assert.Contains(t, written, tc.reason)
+				assert.Contains(t, written, "## 1. Поиск сообщений — accepted")
+				assert.Contains(t, written, "изменено файлов: 3")
+			} else {
+				diff, diffErr := repo.Diverged(ctx, shown.Attempt.Pre)
+				require.NoError(t, diffErr)
+				assert.Empty(t, diff)
+				assert.NoFileExists(t, filepath.Join(wt, originReport))
+				assert.NoFileExists(t, filepath.Join(wt, added))
+			}
+			assert.NoFileExists(t, filepath.Join(wt, feed, report))
+			assert.NoFileExists(t, filepath.Join(wt, report))
+			assert.Equal(t, mainBefore, vcstest.Git(t, main, "status", "--porcelain"))
+			siblingAfter, err := sibling.Show(ctx, "search", "1")
+			require.NoError(t, err)
+			assert.Equal(t, siblingBefore, siblingAfter)
+			treeAfter, err := siblingRepo.Tree(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, siblingTree, treeAfter)
+		})
+	}
 }
 
 func TestRefineInputSurvivesAbort(t *testing.T) {
@@ -1050,17 +1145,17 @@ func TestLinksInStateAreRefused(t *testing.T) {
 		name string
 		link string
 	}{
-		{name: "каталог worktree'ов", link: filepath.Join(".sdd", "wt")},
-		{name: "worktree change'а", link: filepath.Join(".sdd", "wt", "demo")},
-		{name: "гейты change'а", link: filepath.Join(".sdd", "gates", "demo")},
+		{name: "каталог worktree'ов", link: "wt"},
+		{name: "worktree change'а", link: filepath.Join("wt", "demo")},
+		{name: "гейты change'а", link: filepath.Join("gates", "demo")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStep(t)
 			outside := t.TempDir()
-			link := filepath.Join(f.main, tc.link)
+			vcstest.Write(t, f.state, map[string]string{"project-path": ".\n"})
+			link := filepath.Join(f.state, tc.link)
 			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(f.main, ".sdd", ".gitignore"), []byte("*\n"), 0o600))
 			require.NoError(t, os.Symlink(outside, link))
 
 			_, err := f.ws.Start(t.Context(), "demo", "1")
@@ -1097,17 +1192,18 @@ func TestShowAndListRefuseLinks(t *testing.T) {
 		link string
 		run  func(f fixture, t *testing.T, link string)
 	}{
-		{name: "show: гейты change'а", link: filepath.Join(".sdd", "gates", "demo"), run: show},
-		{name: "show: worktree change'а", link: filepath.Join(".sdd", "wt", "demo"), run: show},
-		{name: "list: каталог гейтов", link: filepath.Join(".sdd", "gates"), run: list},
-		{name: "list: каталог worktree'ов", link: filepath.Join(".sdd", "wt"), run: list},
-		{name: "list: гейты change'а", link: filepath.Join(".sdd", "gates", "demo"), run: list},
-		{name: "list по имени: worktree change'а", link: filepath.Join(".sdd", "wt", "demo"), run: listDemo},
+		{name: "show: гейты change'а", link: filepath.Join("gates", "demo"), run: show},
+		{name: "show: worktree change'а", link: filepath.Join("wt", "demo"), run: show},
+		{name: "list: каталог гейтов", link: "gates", run: list},
+		{name: "list: каталог worktree'ов", link: "wt", run: list},
+		{name: "list: гейты change'а", link: filepath.Join("gates", "demo"), run: list},
+		{name: "list по имени: worktree change'а", link: filepath.Join("wt", "demo"), run: listDemo},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStep(t)
-			link := filepath.Join(f.main, tc.link)
+			vcstest.Write(t, f.state, map[string]string{"project-path": ".\n"})
+			link := filepath.Join(f.state, tc.link)
 			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
 			require.NoError(t, os.Symlink(t.TempDir(), link))
 
@@ -1188,9 +1284,9 @@ func TestSnapshotsComeFromRefs(t *testing.T) {
 	f.write(t, map[string]string{"a.go": "package a // шаг\n", "evil.sh": "echo backdoor\n"})
 	_, err := f.ws.Finish(t.Context(), "demo", "1")
 	require.NoError(t, err)
-	pre := vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/1/pre")
-	post := vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/1/post")
-	gateFile := filepath.Join(f.main, ".sdd", "gates", "demo", "1", "gate.yaml")
+	pre := vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/1/pre"))
+	post := vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/1/post"))
+	gateFile := filepath.Join(f.state, "gates", "demo", "1", "gate.yaml")
 	data, err := os.ReadFile(gateFile)
 	require.NoError(t, err)
 	forged := strings.ReplaceAll(string(data), pre, post)
@@ -1207,7 +1303,7 @@ func TestSnapshotsComeFromRefs(t *testing.T) {
 
 func TestMissingPreSnapshotIsCorrupt(t *testing.T) {
 	f := newPending(t)
-	vcstest.Git(t, f.main, "update-ref", "-d", "refs/sdd/demo/1/1/pre")
+	vcstest.Git(t, f.main, "update-ref", "-d", f.snapshotRef("demo/1/1/pre"))
 
 	_, err := f.ws.Show(t.Context(), "demo", "1")
 
@@ -1233,7 +1329,7 @@ func TestAcceptRefusesForgedReport(t *testing.T) {
 
 func lockStepDir(t *testing.T, f fixture) func() {
 	t.Helper()
-	dir := filepath.Join(f.main, ".sdd", "gates", "demo", "1")
+	dir := filepath.Join(f.state, "gates", "demo", "1")
 	require.NoError(t, os.Chmod(dir, 0o555))
 	unlock := func() { require.NoError(t, os.Chmod(dir, 0o755)) }
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
@@ -1295,7 +1391,7 @@ func TestAbortRefusesMovedRepository(t *testing.T) {
 	_, err = ws.Abort(t.Context(), "demo", "1")
 
 	require.ErrorIs(t, err, gate.ErrUnlinkedDir)
-	data, err := os.ReadFile(filepath.Join(moved, ".sdd", "wt", "demo", "a.go"))
+	data, err := os.ReadFile(filepath.Join(ws.Scope().StatePath(), "wt", "demo", "a.go"))
 	require.NoError(t, err)
 	assert.Equal(t, "package a // шаг\n", string(data))
 	view, err := ws.Show(t.Context(), "demo", "1")
@@ -1324,7 +1420,7 @@ func TestAbortAfterInterruptedFinish(t *testing.T) {
 
 func TestNewGateIgnoresLeftoverPost(t *testing.T) {
 	f := newPending(t)
-	require.NoError(t, os.RemoveAll(filepath.Join(f.main, ".sdd", "gates", "demo")))
+	require.NoError(t, os.RemoveAll(filepath.Join(f.state, "gates", "demo")))
 
 	_, err := f.ws.Start(t.Context(), "demo", "1")
 
@@ -1352,15 +1448,16 @@ func TestCommentAfterInterruptedAccept(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(report, "попытка 1\n"))
 }
 
-func TestFinishFromForeignProjectRoot(t *testing.T) {
+func TestOpenRefusesForeignProjectRootInManagedWorktree(t *testing.T) {
 	f := newRunning(t)
 	f.write(t, map[string]string{"sub/openspec/changes/demo/tasks.md": "## 1. Шаг\n\n- [x] 1.1 задача\n"})
-	ws, err := gate.Open(t.Context(), filepath.Join(f.wt, "sub"))
+
+	_, err := gate.Open(t.Context(), filepath.Join(f.wt, "sub"))
+
+	require.ErrorIs(t, err, gate.ErrProjectScope)
+	view, err := f.ws.Show(t.Context(), "demo", "1")
 	require.NoError(t, err)
-
-	_, err = ws.Finish(t.Context(), "demo", "1")
-
-	require.ErrorIs(t, err, gate.ErrTasksNotInPre)
+	assert.Equal(t, gate.StateRunning, view.Attempt.State)
 }
 
 func TestDecisionRefusesStaleFinish(t *testing.T) {
@@ -1389,7 +1486,7 @@ func TestAbortRepeatsAfterFailedRollback(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	_, err := f.ws.Abort(t.Context(), "demo", "1")
 	require.Error(t, err)
-	post := vcstest.Git(t, f.main, "rev-parse", "refs/sdd/demo/1/1/post")
+	post := vcstest.Git(t, f.main, "rev-parse", f.snapshotRef("demo/1/1/post"))
 	require.NoError(t, os.Chmod(locked, 0o755))
 
 	view, err := f.ws.Abort(t.Context(), "demo", "1")

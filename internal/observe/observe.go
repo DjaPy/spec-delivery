@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"time"
@@ -46,21 +47,53 @@ type RunProgress struct {
 }
 
 type snapshot struct {
-	artifacts string
-	git       string
-	worktrees string
-	records   string
-	gates     map[string]gate.Gate
-	runs      map[string]gate.RunHeader
+	stateReady bool
+	artifacts  string
+	git        string
+	worktrees  string
+	records    string
+	gates      map[string]gate.Gate
+	runs       map[string]gate.RunHeader
 }
 
 type Observer struct {
-	root string
-	seen snapshot
+	root        string
+	sourceValid func() bool
+	scopeValid  func(gate.ProjectScope, os.FileInfo) bool
+	seen        snapshot
+	scope       gate.ProjectScope
+	git         os.FileInfo
+	seenReady   bool
+}
+
+// MatchesScope is used by the synchronous Service emitter for the poll it just received.
+func (o *Observer) MatchesScope(scope gate.ProjectScope, git os.FileInfo) bool {
+	return o.seen.stateReady && o.sameBinding(scope, git)
+}
+
+// LostScope reports loss after a verified snapshot, not an initial lookup failure.
+func (o *Observer) LostScope(scope gate.ProjectScope, git os.FileInfo) bool {
+	return o.seenReady && !o.seen.stateReady && o.sameBinding(scope, git)
+}
+
+func (o *Observer) sameBinding(scope gate.ProjectScope, git os.FileInfo) bool {
+	return o.git != nil && git != nil && o.scope == scope && os.SameFile(o.git, git)
 }
 
 func New(root string) *Observer {
 	return &Observer{root: root}
+}
+
+// GuardSource treats a path that no longer belongs to the caller as scope
+// loss instead of scanning the replacement. Set it before the first poll.
+func (o *Observer) GuardSource(valid func() bool) {
+	o.sourceValid = valid
+}
+
+// GuardScope shares the verified Git identity with a stateful caller before
+// the observer reads Git or state records. Set it before the first poll.
+func (o *Observer) GuardScope(valid func(gate.ProjectScope, os.FileInfo) bool) {
+	o.scopeValid = valid
 }
 
 // Baseline captures the initial snapshot without publishing its differences.
@@ -73,6 +106,25 @@ func (o *Observer) Baseline(ctx context.Context) error {
 // source failed. A failed source keeps its previous snapshot until a read succeeds.
 func (o *Observer) Poll(ctx context.Context) ([]Event, error) {
 	cur := o.seen
+	cur.stateReady = false
+	var err error
+	if o.sourceValid == nil || o.sourceValid() {
+		err = o.readSources(ctx, &cur)
+		if o.sourceValid != nil && !o.sourceValid() {
+			cur = o.seen
+			cur.stateReady = false
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("наблюдение прервано: %w", ctxErr)
+	}
+	events := diff(o.seen, cur)
+	o.seenReady = o.seenReady || cur.stateReady
+	o.seen = cur
+	return events, err
+}
+
+func (o *Observer) readSources(ctx context.Context, cur *snapshot) error {
 	var problems []error
 	readSource(&cur.artifacts, &problems, func() (string, error) {
 		return projectFingerprint(ctx, o.root)
@@ -80,18 +132,32 @@ func (o *Observer) Poll(ctx context.Context) ([]Event, error) {
 	location, err := gate.OpenObservation(ctx, o.root)
 	if err != nil {
 		problems = append(problems, fmt.Errorf("найти сохранённое состояние: %w", err))
-	} else {
-		readSource(&cur.git, &problems, func() (string, error) {
-			return gitFingerprint(ctx, location.Repo)
-		})
-		readState(ctx, location, &cur, &problems)
+	} else if location.Repo.Dir() != "" {
+		if err := o.bind(location.Scope()); err != nil {
+			problems = append(problems, err)
+		} else {
+			readSource(&cur.git, &problems, func() (string, error) {
+				return gitFingerprint(ctx, location.Repo)
+			})
+			readState(ctx, location, cur, &problems)
+		}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("наблюдение прервано: %w", err)
+	return errors.Join(problems...)
+}
+
+func (o *Observer) bind(scope gate.ProjectScope) error {
+	git, err := scope.GitIdentity()
+	if err != nil {
+		return fmt.Errorf("определить область наблюдения: %w", err)
 	}
-	events := diff(o.seen, cur)
-	o.seen = cur
-	return events, errors.Join(problems...)
+	if o.scopeValid != nil && !o.scopeValid(scope, git) {
+		return fmt.Errorf("область наблюдения изменилась: %w", gate.ErrProjectScope)
+	}
+	if o.git != nil && !o.sameBinding(scope, git) {
+		return fmt.Errorf("область наблюдения изменилась: %w", gate.ErrProjectScope)
+	}
+	o.scope, o.git = scope, git
+	return nil
 }
 
 func readState(ctx context.Context, location gate.Observation, cur *snapshot, problems *[]error) {
@@ -100,6 +166,7 @@ func readState(ctx context.Context, location gate.Observation, cur *snapshot, pr
 		*problems = append(*problems, err)
 		return
 	}
+	cur.stateReady = true
 	readSource(&cur.gates, problems, func() (map[string]gate.Gate, error) {
 		return indexGates(location)
 	})
@@ -165,8 +232,9 @@ func (o *Observer) Service(emit func(context.Context, []Event) error, logger *sl
 
 func (s snapshot) equal(other snapshot) bool {
 	knownRuns := (s.runs == nil) == (other.runs == nil)
-	return s.artifacts == other.artifacts && s.git == other.git && s.worktrees == other.worktrees &&
-		s.records == other.records && reflect.DeepEqual(s.gates, other.gates) && knownRuns && maps.Equal(s.runs, other.runs)
+	sameSources := s.artifacts == other.artifacts && s.git == other.git && s.worktrees == other.worktrees
+	return s.stateReady == other.stateReady && sameSources && s.records == other.records &&
+		reflect.DeepEqual(s.gates, other.gates) && knownRuns && maps.Equal(s.runs, other.runs)
 }
 
 func diff(prev, cur snapshot) []Event {

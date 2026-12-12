@@ -15,7 +15,7 @@ import (
 
 const (
 	// ProtocolVersion is the version the client negotiates in initialize.
-	ProtocolVersion = 1
+	ProtocolVersion = 2
 	jsonrpcVersion  = "2.0"
 
 	maxHeaderBytes = 4 << 10 // 4 KiB
@@ -24,7 +24,7 @@ const (
 	maxIDBytes = maxBodyBytes - 256
 )
 
-// Standard JSON-RPC error codes and application-specific codes for protocol version 1.
+// Standard JSON-RPC error codes and application-specific codes for protocol version 2.
 const (
 	CodeParseError     = -32700
 	CodeInvalidRequest = -32600
@@ -32,10 +32,12 @@ const (
 	CodeInvalidParams  = -32602
 	CodeInternalError  = -32603
 
-	CodeOperationFailed = -32000
-	CodeGateConflict    = -32001
-	CodeNotInitialized  = -32002
-	CodeBusy            = -32003
+	CodeOperationFailed  = -32000
+	CodeGateConflict     = -32001
+	CodeNotInitialized   = -32002
+	CodeBusy             = -32003
+	CodeScopeUnavailable = -32004
+	CodeScopeConflict    = -32005
 )
 
 // Error represents a JSON-RPC error. The message is for humans; clients use

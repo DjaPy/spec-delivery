@@ -133,12 +133,72 @@ func TestReviewAfterFixes(t *testing.T) {
 			assert.Equal(t, "initial\nreview\nfixed\nrepeat\n", fast)
 			shown, code := run(t, root, "run", "show", second.ID)
 			require.Equal(t, CodeOK, code)
-			assert.Contains(t, shown, ".sdd/runs/"+second.ID+"/review.yaml")
+			assert.Contains(t, shown, reviewRecordFile("", second.ID))
 			_, code = run(t, root, "gate", "rollback", "demo", "fixes")
 			require.Equal(t, CodeOK, code)
 			assert.Equal(t, initial, reviewRead(t, reviewWorktree(root), "review.md"))
 			assert.Contains(t, reviewRead(t, reviewWorktree(root), "tasks.md"), "- [ ] F2 Re-run")
 		})
+	}
+}
+
+func TestMonorepoReviewReadsOwnChecks(t *testing.T) {
+	const (
+		messages = "projects/messages"
+		feed     = "projects/feed"
+		change   = "openspec/changes/search"
+	)
+	files := map[string]string{}
+	for _, tc := range []struct{ projectPath, check string }{{messages, "messages-fast"}, {feed, "feed-fast"}} {
+		files[tc.projectPath+"/"+change+"/tasks.md"] = "## 1. Работа\n- [x] Сделано\n\n## Review\n- [ ] R1 Проверка\n"
+		files[tc.projectPath+"/"+change+"/proposal.md"] = "## Mode\n\ninteractive\n"
+		files[tc.projectPath+"/sdd.yaml"] = "checks:\n  fast:\n    - {name: " + tc.check + ", run: 'pwd -P'}\n"
+	}
+	main := vcstest.Init(t, files)
+	messagesRoot, feedRoot := filepath.Join(main, messages), filepath.Join(main, feed)
+	baseTree := vcstest.Git(t, main, "rev-parse", "HEAD^{tree}")
+	mustRun(t, feedRoot, "check", "fast")
+	state := fixtureScopePath(main, messages)
+	foreignState := fixtureScopePath(main, feed)
+	assert.FileExists(t, filepath.Join(foreignState, "runs", "checks", baseTree, "fast.yaml"))
+	memos := t.TempDir()
+	bin := t.TempDir()
+	const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then printf '0.84.2\n'; exit; fi
+cat >/dev/null
+cat inputs/checks.txt > "$SDD_REVIEW_MEMOS/$(basename "$PWD").txt"
+test -f project/projects/messages/openspec/changes/search/tasks.md || exit 3
+printf '%s\n' '{"status":"complete","summary":"Проверено","covered":[5],"findings":[]}' > result.json
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "pi"), []byte(script), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SDD_REVIEW_MEMOS", memos)
+
+	for _, own := range []bool{false, true} {
+		if own {
+			mustRun(t, messagesRoot, "gate", "rollback", "search", "review")
+			mustRun(t, messagesRoot, "check", "fast")
+		}
+		out, code := run(t, messagesRoot, "step", "run", "search", "review", "--agent", "pi", "--json")
+		require.Equal(t, CodeGatePending, code, out)
+		recorded := reviewRunOutput(t, out)
+		file := filepath.Join(state, "runs", recorded.ID, "review.yaml")
+		var saved review.Record
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.NoError(t, yaml.Unmarshal(data, &saved))
+		assert.Equal(t, baseTree, saved.Tree)
+		assert.NoFileExists(t, filepath.Join(foreignState, "runs", recorded.ID, "review.yaml"))
+		for _, direction := range []string{"spec", "code", "tests"} {
+			memo := reviewRead(t, memos, direction+".txt")
+			assert.NotContains(t, memo, "feed-fast")
+			if own {
+				assert.Contains(t, memo, "messages-fast")
+				assert.Contains(t, memo, baseTree)
+			} else {
+				assert.Contains(t, memo, "неизвестны")
+			}
+		}
 	}
 }
 
@@ -216,12 +276,12 @@ func reviewRunOutput(t *testing.T, output string) gate.RunRecord {
 }
 
 func reviewWorktree(root string) string {
-	dir := filepath.Join(root, ".sdd", "wt", "demo", "openspec", "changes", "demo")
+	dir := filepath.Join(fixtureChangeWorktree(root, "demo"), "openspec", "changes", "demo")
 	return dir
 }
 
 func reviewRecordFile(root, id string) string {
-	file := filepath.Join(root, ".sdd", "runs", id, "review.yaml")
+	file := filepath.Join(fixtureScopePath(root, "."), "runs", id, "review.yaml")
 	return file
 }
 
@@ -285,7 +345,7 @@ if [ "$direction" = "code" ]; then
     bad-link)
       printf '%s\n' '{"status":"complete","summary":"Ошибка","covered":[],"findings":[{"file":"../outside","description":"ошибка","basis":"проверка"}]}' > result.json
       exit ;;
-    changed) printf 'изменено\n' > "$SDD_TEST_REVIEW_ROOT/.sdd/wt/demo/source.txt" ;;
+    changed) printf 'изменено\n' > "$SDD_TEST_REVIEW_WORKTREE/source.txt" ;;
     timeout) sleep 10 ;;
   esac
 fi
@@ -302,6 +362,7 @@ fi
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "pi"), []byte(script), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SDD_TEST_REVIEW_ROOT", root)
+	t.Setenv("SDD_TEST_REVIEW_WORKTREE", fixtureChangeWorktree(root, "demo"))
 	t.Setenv("SDD_TEST_REVIEW_MODE", "success")
 	return root
 }

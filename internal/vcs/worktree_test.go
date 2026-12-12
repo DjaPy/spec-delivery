@@ -3,6 +3,7 @@ package vcs_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -66,6 +67,71 @@ func TestChangeWorktreeUsesExistingBranch(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, wt.Created)
 	assert.FileExists(t, filepath.Join(dir, "on-branch.txt"))
+}
+
+func TestChangeWorktreeScopesBranchesAndBase(t *testing.T) {
+	const change = "search"
+	tasks := "openspec/changes/" + change + "/tasks.md"
+	main := vcstest.Init(t, map[string]string{tasks: "- [ ] 1.1\n"})
+	legacy := filepath.Join(vcstest.TempDir(t), "legacy")
+	vcstest.Git(t, main, "worktree", "add", "--quiet", "-b", "change/search", legacy)
+	vcstest.Commit(t, legacy, map[string]string{"legacy.txt": "прежняя ветка"})
+	legacyCommit := vcstest.Git(t, legacy, "rev-parse", "HEAD")
+	repo, err := vcs.Open(t.Context(), main)
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ path, key string }{
+		{path: "messages", key: strings.Repeat("ab", 32)},
+		{path: "feed", key: strings.Repeat("cd", 32)},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			r := repo.WithProject(tc.key).At(main)
+			dir := filepath.Join(vcstest.TempDir(t), change)
+			branch := "sdd-v2/change/" + tc.key + "/" + change
+			ref := "refs/heads/" + branch
+			base, err := r.ChangeBase(t.Context(), change)
+			require.NoError(t, err)
+			assert.Equal(t, vcstest.Git(t, main, "rev-parse", "HEAD"), base)
+			assert.Equal(t, branch, r.ChangeBranch(change))
+			assert.Equal(t, ref, r.ChangeBranchRef(change))
+
+			wt, err := r.ChangeWorktree(t.Context(), change, dir, tasks)
+			require.NoError(t, err)
+			assert.Equal(t, vcs.Worktree{Path: dir, Branch: branch, Created: true}, wt)
+			assert.NoFileExists(t, filepath.Join(dir, "legacy.txt"))
+			assert.NoFileExists(t, filepath.Join(dir, "project.txt"))
+			vcstest.Commit(t, dir, map[string]string{"project.txt": tc.path})
+
+			bound, err := r.Worktree(t.Context(), dir)
+			require.NoError(t, err)
+			assert.Equal(t, ref, bound.ChangeBranchRef(change))
+			onBranch, err := bound.OnBranch(t.Context(), ref)
+			require.NoError(t, err)
+			assert.True(t, onBranch)
+			base, err = r.ChangeBase(t.Context(), change)
+			require.NoError(t, err)
+			assert.Equal(t, vcstest.Git(t, dir, "rev-parse", "HEAD"), base)
+			tree, err := r.ChangeBaseTree(t.Context(), change)
+			require.NoError(t, err)
+			assert.Equal(t, vcstest.Git(t, dir, "rev-parse", "HEAD^{tree}"), tree)
+
+			wt, err = r.ChangeWorktree(t.Context(), change, dir, tasks)
+			require.NoError(t, err)
+			assert.Equal(t, vcs.Worktree{Path: dir, Branch: branch}, wt)
+			_, err = r.ChangeWorktree(t.Context(), change, filepath.Join(dir, "other"), tasks)
+			require.ErrorIs(t, err, vcs.ErrBranchBusy)
+
+			vcstest.Git(t, main, "worktree", "remove", dir)
+			wt, err = r.ChangeWorktree(t.Context(), change, dir, tasks)
+			require.NoError(t, err)
+			assert.Equal(t, vcs.Worktree{Path: dir, Branch: branch, Created: true}, wt)
+			data, err := os.ReadFile(filepath.Join(dir, "project.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.path, string(data))
+		})
+	}
+	assert.Equal(t, "refs/heads/change/search", repo.ChangeBranchRef(change))
+	assert.Equal(t, legacyCommit, vcstest.Git(t, main, "rev-parse", "refs/heads/change/search"))
 }
 
 func TestChangeWorktreeRefuses(t *testing.T) {

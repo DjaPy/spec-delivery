@@ -139,7 +139,7 @@ func validResult(result checks.Result) bool {
 }
 
 func (w Workspace) corruptRun(file, reason string) error {
-	shown := filepath.Join(StateDir, file)
+	shown := filepath.Join(w.state, file)
 	readErr := project.ReadError{Path: shown, Reason: reason}
 	return fmt.Errorf(runCorruptErr, readErr)
 }

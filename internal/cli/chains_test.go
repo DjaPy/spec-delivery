@@ -177,7 +177,7 @@ func TestChainRejectsFullChecksThatChangeTheTree(t *testing.T) {
 
 func onlyChainWorktree(t *testing.T, root string) string {
 	t.Helper()
-	dirs, err := filepath.Glob(filepath.Join(root, ".sdd", "wt", ".chain-*"))
+	dirs, err := filepath.Glob(filepath.Join(fixtureScopePath(root, "."), "wt", ".chain-*"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
 	return dirs[0]
@@ -208,7 +208,8 @@ func TestChainRunsIndependentCopiesInParallel(t *testing.T) {
 	assert.NotEqual(t, records[0].ID, records[1].ID)
 
 	dirs := vcstest.Git(t, root, "worktree", "list", "--porcelain")
-	assert.Equal(t, 2, strings.Count(dirs, ".sdd/wt/.chain-"))
+	prefix := filepath.Join(fixtureScopePath("", "."), "wt", ".chain-")
+	assert.Equal(t, 2, strings.Count(dirs, prefix))
 	assert.Empty(t, vcstest.Git(t, root, "status", "--porcelain"))
 }
 

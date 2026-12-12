@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -9,7 +10,6 @@ import (
 	"github.com/djapy/spec-delivery/internal/cliout"
 	"github.com/djapy/spec-delivery/internal/gate"
 	"github.com/djapy/spec-delivery/internal/project"
-	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 func newCheckCmd() *cobra.Command {
@@ -52,15 +52,13 @@ func runCheck(cmd *cobra.Command, root string, level checks.Level, asJSON bool) 
 		return exitf(CodePreflight, "checks.%s не настроен в sdd.yaml", level)
 	}
 	ctx := cmd.Context()
-	repo, err := vcs.Open(ctx, resolved)
-	if err != nil {
-		return gateExit(err)
-	}
 	ws, err := gate.Open(ctx, resolved)
 	if err != nil {
 		return gateExit(err)
 	}
-	run, err := checks.Execute(ctx, repo, resolved, level, set)
+	repo := ws.Checkout()
+	dirPath := filepath.Join(repo.Dir(), filepath.FromSlash(ws.Scope().ProjectPath))
+	run, err := checks.Execute(ctx, repo, dirPath, level, set)
 	if err != nil {
 		return gateExit(err)
 	}

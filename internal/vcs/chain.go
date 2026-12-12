@@ -9,17 +9,20 @@ import (
 	"time"
 )
 
-const chainBranchPrefix = "chains/"
+const chainBranchPrefix = "sdd-chains-v2/"
 
-func ChainBranch(key string) string {
-	return branchRefs + chainBranchPrefix + key
+func (r Repo) ChainBranch(key string) string {
+	return branchRefs + chainBranchPrefix + r.projectKey + pathSep + key
 }
 
 func (r Repo) ChainWorktree(ctx context.Context, key, dir, head string) (Repo, error) {
+	if !ValidHash(r.projectKey) || !ValidHash(key) {
+		return Repo{}, errors.New("неверная область или ключ рабочей копии цепочки")
+	}
 	if !ValidHash(head) {
 		return Repo{}, errors.New("неверный коммит рабочей копии цепочки")
 	}
-	ref := ChainBranch(key)
+	ref := r.ChainBranch(key)
 	if _, err := r.output(ctx, nil, cmdCheckRefFormat, ref); err != nil {
 		return Repo{}, fmt.Errorf("сверить имя ветки цепочки: %w", err)
 	}
@@ -73,11 +76,18 @@ func (r Repo) checkedChainWorktree(ctx context.Context, ref, dir string) (Repo, 
 }
 
 func (r Repo) RefTip(ctx context.Context, ref string) (string, error) {
-	exists, err := r.refExists(ctx, ref)
-	if err != nil || !exists {
+	if err := r.requireDirectRef(ctx, ref); err != nil {
 		return "", err
 	}
-	return r.ResolveCommit(ctx, ref)
+	refs, err := r.Refs(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	hash := refs[ref]
+	if hash == "" {
+		return "", nil
+	}
+	return r.ResolveCommit(ctx, hash)
 }
 
 func (r Repo) NewCommit(ctx context.Context, parent, tree, message string) (string, error) {
@@ -135,7 +145,7 @@ func (r Repo) AdvanceChain(ctx context.Context, ref, before, after string) error
 	if !ValidHash(before) || !ValidHash(after) {
 		return errors.New("неверный хеш перехода цепочки")
 	}
-	if _, err := r.output(ctx, nil, CmdUpdateRef, ref, after, before); err != nil {
+	if err := r.updateDirectRef(ctx, ref, after, before); err != nil {
 		return fmt.Errorf("продвинуть ветку цепочки: %w", err)
 	}
 	return r.AlignIndex(ctx, after)

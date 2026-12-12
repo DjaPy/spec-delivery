@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { sessionTarget, spawnSdd, stopSdd } from '../process.js';
+import { sessionTarget, spawnSdd, stopSdd, writeRestriction } from '../process.js';
 
 function fixture(mode = 'workspace-write') {
   const calls = [];
@@ -55,6 +58,38 @@ test('Host не запустит sdd при отсутствующем бина�
     await assert.rejects(spawnSdd(ctx, 'sdd', sessionTarget(ctx, session), controller.signal), { code });
     assert.ok(calls.every(([kind]) => kind !== 'spawn'));
   }
+});
+
+test('граница записи сравнивает физические пути без добавления прав', async t => {
+  const base = await realpath(tmpdir());
+  const dir = await mkdtemp(join(base, 'sdd-panel-policy-'));
+  t.after(async () => {
+    assert.equal(dirname(dir), base);
+    assert.match(basename(dir), /^sdd-panel-policy-[a-zA-Z0-9]+$/);
+    assert.equal(await realpath(dir), dir);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const repo = join(dir, 'repo');
+  const project = join(repo, 'project');
+  const sibling = join(dir, 'repo-neighbor');
+  const workspaceAlias = join(dir, 'workspace-link');
+  const siblingAlias = join(repo, 'outside');
+  await mkdir(project, { recursive: true });
+  await mkdir(sibling);
+  await symlink(repo, workspaceAlias, 'dir');
+  await symlink(sibling, siblingAlias, 'dir');
+  const full = { mode: 'workspace-write', workspaceRoot: workspaceAlias };
+  const narrow = { ...full, workspaceRoot: project, additionalWritableRoots: [repo] };
+  assert.equal(await writeRestriction(full, repo), null);
+  assert.equal(await writeRestriction(full, project), null);
+  const restricted = await writeRestriction(narrow, repo);
+  assert.equal(restricted.code, 'sandbox-write-blocked');
+  assert.ok(restricted.message.includes(project));
+  assert.ok(restricted.message.includes(repo));
+  const alias = await writeRestriction(full, siblingAlias);
+  assert.equal(alias.code, 'sandbox-write-blocked');
+  assert.ok(alias.message.includes(sibling));
+  assert.equal(await writeRestriction({ ...narrow, mode: 'danger-full-access' }, repo), null);
 });
 
 test('остановка ждёт EOF и не сигналит завершившемуся процессу', async () => {

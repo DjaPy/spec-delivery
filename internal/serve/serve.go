@@ -22,7 +22,7 @@ import (
 )
 
 var methods = []string{
-	"status", "feature/status", "gate/list", "gate/show", "run/show", "run/list",
+	"project/context", "status", "feature/status", "gate/list", "gate/show", "run/show", "run/list",
 	"step/run", "apply", "gate/comment", "gate/accept", "gate/refine", "gate/rollback",
 }
 
@@ -36,6 +36,8 @@ func internalErr(err error) *wire.Error {
 
 func (s *Server) dispatch(ctx context.Context, req wire.Request) (any, *wire.Error) {
 	switch req.Method {
+	case "project/context":
+		return s.projectContext(ctx, req)
 	case "status":
 		return s.status(ctx, req)
 	case "feature/status":
@@ -105,7 +107,15 @@ func (s *Server) status(ctx context.Context, req wire.Request) (any, *wire.Error
 	if rpcErr := wire.DecodeParams(req.Params, &p); rpcErr != nil {
 		return nil, rpcErr
 	}
-	result, err := ops.Status(ctx, s.root, p.Change...)
+	dir, err := s.pin.open()
+	if err != nil {
+		return nil, operationErr(artifactReadError())
+	}
+	defer dir.Close()
+	result, err := ops.StatusIn(ctx, s.root, dir.FS(), s.artifactScope, p.Change...)
+	if !s.pin.matches(s.pin.physical) {
+		return nil, operationErr(artifactReadError())
+	}
 	if err != nil {
 		return nil, operationErr(err)
 	}
@@ -123,7 +133,15 @@ func (s *Server) featureStatus(ctx context.Context, req wire.Request) (any, *wir
 	if rpcErr := wire.DecodeParams(req.Params, &p); rpcErr != nil {
 		return nil, rpcErr
 	}
-	result, err := ops.FeatureStatus(ctx, s.root, p.Name...)
+	dir, err := s.pin.open()
+	if err != nil {
+		return nil, operationErr(artifactReadError())
+	}
+	defer dir.Close()
+	result, err := ops.FeatureStatusIn(ctx, s.root, dir.FS(), s.artifactScope, p.Name...)
+	if !s.pin.matches(s.pin.physical) {
+		return nil, operationErr(artifactReadError())
+	}
 	if err != nil && result.Features == nil {
 		return nil, operationErr(err)
 	}
@@ -148,13 +166,15 @@ func (s *Server) gateList(ctx context.Context, req wire.Request) (any, *wire.Err
 	if rpcErr := wire.DecodeParams(req.Params, &p); rpcErr != nil {
 		return nil, rpcErr
 	}
-	result, err := ops.GateList(ctx, ops.GateStored, s.root, p.Change...)
+	current, rpcErr := s.selectScoped(ctx, "", false, p.Change...)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	views, err := current.ws.ListStored(ctx, p.Change)
 	if err != nil {
 		return nil, operationErr(err)
 	}
-	return jsonResult(func(w io.Writer) error {
-		return cliout.GateJSON(w, result.Root, result.Views)
-	})
+	return current.gateResult(views)
 }
 
 type gateShowParams struct {
@@ -170,12 +190,20 @@ func (s *Server) gateShow(ctx context.Context, req wire.Request) (any, *wire.Err
 	if p.Change == "" || p.Step == "" {
 		return nil, invalidParams("нужны change и step")
 	}
-	result, err := ops.GateShow(ctx, ops.GateStored, s.root, p.Change, p.Step)
+	current, rpcErr := s.selectScoped(ctx, "", false, p.Change)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	view, err := current.ws.ShowStored(ctx, p.Change, p.Step)
 	if err != nil {
 		return nil, operationErr(err)
 	}
-	return jsonResult(func(w io.Writer) error {
-		return cliout.GateJSON(w, result.Root, result.Views)
+	return current.gateResult([]gate.View{view})
+}
+
+func (p scopedProject) gateResult(views []gate.View) (any, *wire.Error) {
+	return scopedJSON(p.id, func(w io.Writer) error {
+		return cliout.GateJSON(w, p.ws.Root(), views)
 	})
 }
 
@@ -191,23 +219,28 @@ func (s *Server) runShow(ctx context.Context, req wire.Request) (any, *wire.Erro
 	if p.ID == "" {
 		return nil, invalidParams("нужен id")
 	}
-	result, err := ops.RunShow(ctx, s.root, p.ID)
+	current, rpcErr := s.openScoped(ctx, "", false)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	result, err := ops.ReadRun(current.ws, p.ID)
 	if err != nil {
 		return nil, operationErr(err)
 	}
 	if result.Chain != nil {
-		return jsonResult(func(w io.Writer) error {
+		return scopedJSON(current.id, func(w io.Writer) error {
 			return cliout.ChainJSON(w, result.Root, []chains.Record{*result.Chain})
 		})
 	}
-	return jsonResult(func(w io.Writer) error {
+	return scopedJSON(current.id, func(w io.Writer) error {
 		return cliout.RunJSON(w, result.Root, *result.Step)
 	})
 }
 
 type runListDoc struct {
-	Schema int           `json:"schema"`
-	Runs   []runListItem `json:"runs"`
+	Schema  int           `json:"schema"`
+	ScopeID string        `json:"scopeId"`
+	Runs    []runListItem `json:"runs"`
 }
 
 type runListItem struct {
@@ -222,15 +255,15 @@ func (s *Server) runList(ctx context.Context, req wire.Request) (any, *wire.Erro
 	if rpcErr := wire.DecodeParams(req.Params, &p); rpcErr != nil {
 		return nil, rpcErr
 	}
-	ws, err := gate.Open(ctx, s.root)
+	current, rpcErr := s.openScoped(ctx, "", false)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	headers, err := current.ws.ListRuns()
 	if err != nil {
 		return nil, operationErr(err)
 	}
-	headers, err := ws.ListRuns()
-	if err != nil {
-		return nil, operationErr(err)
-	}
-	doc := runListDoc{Schema: 1, Runs: make([]runListItem, 0, len(headers))}
+	doc := runListDoc{Schema: 1, ScopeID: current.id, Runs: make([]runListItem, 0, len(headers))}
 	for _, h := range headers {
 		doc.Runs = append(doc.Runs, runListItem{ID: h.ID, Kind: h.Kind, Phase: h.Phase, State: h.State})
 	}
@@ -238,6 +271,7 @@ func (s *Server) runList(ctx context.Context, req wire.Request) (any, *wire.Erro
 }
 
 type applyParams struct {
+	scopeParams
 	Change  string      `json:"change"`
 	Agent   string      `json:"agent"`
 	Model   string      `json:"model"`
@@ -249,34 +283,49 @@ type stepRunParams struct {
 	Step string `json:"step"`
 }
 
-func parseRun(req wire.Request) (ops.RunRequest, *wire.Error) {
+type scopedRun struct {
+	ops.RunRequest
+	scopeParams
+}
+
+func parseRun(req wire.Request) (scopedRun, *wire.Error) {
 	var p stepRunParams
 	params := any(&p)
 	if req.Method == "apply" {
 		params = &p.applyParams
 	}
 	if rpcErr := wire.DecodeParams(req.Params, params); rpcErr != nil {
-		return ops.RunRequest{}, rpcErr
+		return scopedRun{}, rpcErr
 	}
 	if p.Change == "" || p.Agent == "" {
-		return ops.RunRequest{}, invalidParams("нужны change и agent")
+		return scopedRun{}, invalidParams("нужны change и agent")
 	}
 	if req.Method == "step/run" && p.Step == "" {
-		return ops.RunRequest{}, invalidParams("нужен step")
+		return scopedRun{}, invalidParams("нужен step")
 	}
 	timeout := agents.DefaultTimeout
 	if len(p.Timeout) != 0 {
 		parsed, err := time.ParseDuration(p.Timeout[0])
 		if err != nil || parsed <= 0 {
-			return ops.RunRequest{}, invalidParams("timeout должен быть положительной длительностью")
+			return scopedRun{}, invalidParams("timeout должен быть положительной длительностью")
 		}
 		timeout = parsed
 	}
-	return ops.RunRequest{Change: p.Change, Step: p.Step, Agent: p.Agent, Model: p.Model, Timeout: timeout}, nil
+	return scopedRun{
+		RunRequest:  ops.RunRequest{Change: p.Change, Step: p.Step, Agent: p.Agent, Model: p.Model, Timeout: timeout},
+		scopeParams: p.scopeParams,
+	}, nil
 }
 
-func (s *Server) execute(ctx context.Context, req ops.RunRequest) (any, *wire.Error) {
-	outcome, runErr := ops.Run(ctx, s.root, req)
+func (s *Server) execute(ctx context.Context, req scopedRun) (any, *wire.Error) {
+	current, rpcErr := s.selectScoped(ctx, req.ScopeID, true, req.Change)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	outcome, runErr := ops.RunIn(ctx, current.ws, req.RunRequest)
+	if errors.Is(runErr, gate.ErrScopeChanged) {
+		return nil, s.boundOperationError(runErr)
+	}
 	if outcome.Result.Record.ID == "" {
 		return nil, operationErr(runErr)
 	}
@@ -296,10 +345,12 @@ func (s *Server) execute(ctx context.Context, req ops.RunRequest) (any, *wire.Er
 	return struct {
 		Run     json.RawMessage `json:"run"`
 		SDDCode int             `json:"sddCode"`
-	}{Run: runDoc, SDDCode: code}, nil
+		ScopeID string          `json:"scopeId"`
+	}{Run: runDoc, SDDCode: code, ScopeID: current.id}, nil
 }
 
 type gateVersionParams struct {
+	scopeParams
 	Change  string `json:"change"`
 	Step    string `json:"step"`
 	Attempt int    `json:"attempt"`
@@ -333,11 +384,11 @@ func (s *Server) prepareComment(req wire.Request) (requestAction, *wire.Error) {
 }
 
 func (s *Server) gateComment(ctx context.Context, p gateCommentParams, text string) (any, *wire.Error) {
-	ws, err := ops.OpenGate(ctx, s.root, p.Change)
-	if err != nil {
-		return nil, operationErr(err)
+	current, rpcErr := s.selectScoped(ctx, p.ScopeID, true, p.Change)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-	view, err := ws.CommentExpected(
+	view, err := current.ws.CommentExpected(
 		ctx,
 		p.Change,
 		p.Step,
@@ -347,11 +398,9 @@ func (s *Server) gateComment(ctx context.Context, p gateCommentParams, text stri
 		text,
 	)
 	if err != nil {
-		return nil, gateErr(err)
+		return nil, s.boundOperationError(err)
 	}
-	return jsonResult(func(w io.Writer) error {
-		return cliout.GateJSON(w, ws.Root(), []gate.View{view})
-	})
+	return current.gateResult([]gate.View{view})
 }
 
 func stringParam(raw json.RawMessage, name string) (string, *wire.Error) {
@@ -430,11 +479,11 @@ func (s *Server) prepareDecision(req wire.Request) (requestAction, *wire.Error) 
 }
 
 func (s *Server) gateDecide(ctx context.Context, p decisionParams) (any, *wire.Error) {
-	ws, err := ops.OpenGate(ctx, s.root, p.Change)
-	if err != nil {
-		return nil, operationErr(err)
+	current, rpcErr := s.selectScoped(ctx, p.ScopeID, true, p.Change)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-	view, err := ws.DecideExpected(
+	view, err := current.ws.DecideExpected(
 		ctx,
 		p.Change,
 		p.Step,
@@ -444,11 +493,9 @@ func (s *Server) gateDecide(ctx context.Context, p decisionParams) (any, *wire.E
 		p.reason,
 	)
 	if err != nil {
-		return nil, gateErr(err)
+		return nil, s.boundOperationError(err)
 	}
-	return jsonResult(func(w io.Writer) error {
-		return cliout.GateJSON(w, ws.Root(), []gate.View{view})
-	})
+	return current.gateResult([]gate.View{view})
 }
 
 // gateErr maps ErrConflict to gate-conflict and reports the CLI exit code for

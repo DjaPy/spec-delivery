@@ -1,17 +1,22 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/djapy/spec-delivery/internal/gate"
 	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
@@ -35,11 +40,11 @@ func run(t *testing.T, root string, args ...string) (stdout string, code int) {
 func TestStepCommandOutput(t *testing.T) {
 	tasks := "## 1. Шаг\n\n- [ ] 1.1 первая\n- [ ] 1.2 вторая\n\n## Review\n\n- [ ] R1 ревью\n"
 	root := gitProject(t, tasks)
-	wt := filepath.Join(root, ".sdd", "wt", "demo")
+	wt := fixtureChangeWorktree(root, "demo")
 
 	started, code := run(t, root, "step", "start", "demo", "1")
 	require.Equal(t, CodeOK, code, started)
-	assert.Contains(t, started, ".sdd/wt/demo")
+	assert.Contains(t, started, fixtureChangeWorktree("", "demo"))
 	assert.Contains(t, started, "попытка 1")
 
 	vcstest.Write(t, wt, map[string]string{
@@ -183,7 +188,7 @@ func TestGateExitCodes(t *testing.T) {
 			name: "worktree изменён после finish",
 			setup: func(t *testing.T, root string) {
 				pendingStep(t, root)
-				wt := filepath.Join(root, ".sdd", "wt", "demo")
+				wt := fixtureChangeWorktree(root, "demo")
 				vcstest.Write(t, wt, map[string]string{"a.go": "package a // правка после finish\n"})
 			},
 			args: []string{"gate", "accept", "demo", "1"},
@@ -201,7 +206,8 @@ func TestGateExitCodes(t *testing.T) {
 			name: "сбой git",
 			setup: func(t *testing.T, root string) {
 				pendingStep(t, root)
-				post := vcstest.Git(t, root, "rev-parse", "refs/sdd/demo/1/1/post")
+				ref := "refs/sdd-v2/projects/" + fixtureScopeKey(".") + "/demo/1/1/post"
+				post := vcstest.Git(t, root, "rev-parse", ref)
 				require.NoError(t, os.Remove(filepath.Join(root, ".git", "objects", post[:2], post[2:])))
 			},
 			args: []string{"gate", "show", "demo", "1"},
@@ -212,7 +218,7 @@ func TestGateExitCodes(t *testing.T) {
 			setup: func(t *testing.T, root string) {
 				_, code := run(t, root, "step", "start", "demo", "1")
 				require.Equal(t, CodeOK, code)
-				nested := filepath.Join(root, ".sdd", "wt", "demo", "sub")
+				nested := filepath.Join(fixtureChangeWorktree(root, "demo"), "sub")
 				require.NoError(t, os.MkdirAll(nested, 0o755))
 				vcstest.Git(t, nested, "init", "--quiet")
 				vcstest.Write(t, nested, map[string]string{"x.txt": "x"})
@@ -224,7 +230,7 @@ func TestGateExitCodes(t *testing.T) {
 			name: "коммит в ветку change'а",
 			setup: func(t *testing.T, root string) {
 				pendingStep(t, root)
-				wt := filepath.Join(root, ".sdd", "wt", "demo")
+				wt := fixtureChangeWorktree(root, "demo")
 				vcstest.Commit(t, wt, nil)
 			},
 			args: []string{"gate", "rollback", "demo", "1"},
@@ -234,7 +240,7 @@ func TestGateExitCodes(t *testing.T) {
 			name: "подменённый .git worktree",
 			setup: func(t *testing.T, root string) {
 				pendingStep(t, root)
-				wt := filepath.Join(root, ".sdd", "wt", "demo")
+				wt := fixtureChangeWorktree(root, "demo")
 				vcstest.Write(t, wt, map[string]string{".git": "gitdir: " + t.TempDir() + "\n"})
 			},
 			args: []string{"gate", "rollback", "demo", "1"},
@@ -261,7 +267,7 @@ func TestGateExitCodes(t *testing.T) {
 			setup: func(t *testing.T, root string) {
 				_, code := run(t, root, "step", "start", "demo", "1")
 				require.Equal(t, CodeOK, code)
-				wt := filepath.Join(root, ".sdd", "wt", "demo")
+				wt := fixtureChangeWorktree(root, "demo")
 				vcstest.Write(t, wt, map[string]string{"a.go": "package a // шаг\n"})
 			},
 			args: []string{"step", "finish", "demo", "1"},
@@ -287,7 +293,7 @@ func pendingStep(t *testing.T, root string) {
 	t.Helper()
 	_, code := run(t, root, "step", "start", "demo", "1")
 	require.Equal(t, CodeOK, code)
-	wt := filepath.Join(root, ".sdd", "wt", "demo")
+	wt := fixtureChangeWorktree(root, "demo")
 	vcstest.Write(t, wt, map[string]string{"a.go": "package a // шаг\n"})
 	_, code = run(t, root, "step", "finish", "demo", "1")
 	require.Equal(t, CodeOK, code)
@@ -330,7 +336,7 @@ func TestStepWithoutGit(t *testing.T) {
 func TestGateListAndShow(t *testing.T) {
 	tasks := "## 1. Первый\n\n- [ ] 1.1 задача\n\n## 2. Второй\n\n- [ ] 2.1 задача\n"
 	root := gitProject(t, tasks)
-	wt := filepath.Join(root, ".sdd", "wt", "demo")
+	wt := fixtureChangeWorktree(root, "demo")
 	pendingStep(t, root)
 	_, code := run(t, root, "gate", "accept", "demo", "1", "--reason", "проверка списка")
 	require.Equal(t, CodeOK, code)
@@ -392,61 +398,113 @@ func TestGateJSON(t *testing.T) {
 
 func TestStepAndGateEndToEnd(t *testing.T) {
 	tasks := "## 1. Первый\n\n- [ ] 1.1 задача\n\n## 2. Второй\n\n- [ ] 2.1 задача\n\n## Review\n\n- [ ] R1 ревью\n"
-	root := gitProject(t, tasks)
-	wt := filepath.Join(root, ".sdd", "wt", "demo")
 	tasksFile := "openspec/changes/demo/tasks.md"
+	const checkConfig = `checks:
+  fast:
+    - { name: smoke, run: 'test -s a.go' }
+  full:
+    - { name: final, run: 'test -s openspec/changes/demo/report.md' }
+`
+	root := vcstest.Init(t, map[string]string{
+		tasksFile:                           tasks,
+		"openspec/changes/demo/proposal.md": "## Mode\n\ninteractive\n",
+		"a.go":                              "package a\n",
+		"docs/README.md":                    "# Demo\n",
+		"sdd.yaml":                          checkConfig,
+	})
+	wt := fixtureChangeWorktree(root, "demo")
+	wtSubdir := filepath.Join(wt, "docs")
+	mainSubdir := filepath.Join(root, "docs")
 	statusBefore := vcstest.Git(t, root, "status", "--porcelain")
 	headBefore := vcstest.Git(t, root, "rev-parse", "HEAD")
 
-	mustRun(t, root, "step", "start", "demo", "1")
-	vcstest.Write(t, wt, map[string]string{"a.go": "package a\n\nfunc A() {}\n"})
-	mustRun(t, root, "step", "finish", "demo", "1")
-	mustRun(t, root, "gate", "comment", "demo", "1", "a.go:3", "нужна", "документация")
-	mustRun(t, root, "gate", "refine", "code", "demo", "1")
+	binDir := t.TempDir()
+	const pi = `#!/bin/sh
+if [ "$1" = "--version" ]; then printf '0.84.2\n'; exit; fi
+printf 'package a\n\nfunc A() {}\n' > a.go
+`
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "pi"), []byte(pi), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	sdd := newSubprocessSDD(t, root)
+	// Use the built binary but bypass the subprocess helper's explicit --root:
+	// both the main checkout and the managed worktree must resolve from cwd.
+	runAt := func(dir string, want int, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := osexec.CommandContext(ctx, sdd.bin, args...)
+		cmd.Dir = dir
+		cmd.WaitDelay = time.Second
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		require.NoError(t, ctx.Err(), "%v: %s", args, stderr.String())
+		require.NotNil(t, cmd.ProcessState, "%v: %v", args, err)
+		require.Equal(t, want, cmd.ProcessState.ExitCode(), "%v: %v\nstdout: %s\nstderr: %s", args, err, out, &stderr)
+		if want == CodeOK {
+			require.NoError(t, err)
+		}
+		return string(out)
+	}
+	main := func(args ...string) string {
+		t.Helper()
+		return runAt(mainSubdir, CodeOK, args...)
+	}
+
+	assert.Contains(t, main("status"), "demo")
+	runOut := runAt(mainSubdir, CodeGatePending, "step", "run", "demo", "1", "--agent", "pi", "--json")
+	var runDoc subprocessRunDoc
+	require.NoError(t, json.Unmarshal([]byte(runOut), &runDoc))
+	require.NotEmpty(t, runDoc.Run.ID)
+	assert.Equal(t, gate.RunPending, runDoc.Run.State)
+	assert.True(t, runDoc.Run.Pending)
+
+	shown := main("gate", "show", "demo", "1")
+	assert.Contains(t, shown, "M a.go")
+	assert.Contains(t, shown, "git diff ")
+	main("gate", "comment", "demo", "1", "a.go:3", "нужна", "документация")
+	main("gate", "refine", "code", "demo", "1")
 	assert.Equal(t, "package a\n", readFile(t, wt, "a.go"))
 
-	retry := mustRun(t, root, "step", "start", "demo", "1")
+	retry := main("step", "start", "demo", "1")
 	assert.Contains(t, retry, "попытка 2")
 	assert.Contains(t, retry, "вход refine: code")
 	assert.Contains(t, retry, "a.go:3: нужна документация (из попытки 1)")
-	shown := mustRun(t, root, "gate", "show", "demo", "1", "--json")
-	var doc struct {
-		Gates []struct {
-			Comments []struct {
-				From json.RawMessage `json:"from"`
-			} `json:"comments"`
-		} `json:"gates"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(shown), &doc))
-	require.Len(t, doc.Gates, 1)
-	require.Len(t, doc.Gates[0].Comments, 1)
-	assert.JSONEq(t, "1", string(doc.Gates[0].Comments[0].From))
+	current := readGate(t, []byte(main("gate", "show", "demo", "1", "--json")))
+	require.Len(t, current.Comments, 1)
+	assert.Equal(t, 1, current.Comments[0].From)
 	marked := strings.Replace(tasks, "- [ ] 1.1", "- [x] 1.1", 1)
 	vcstest.Write(
 		t,
 		wt,
 		map[string]string{"a.go": "package a\n\n// A документирована.\nfunc A() {}\n", tasksFile: marked},
 	)
-	mustRun(t, root, "step", "finish", "demo", "1")
-	mustRun(t, root, "gate", "accept", "demo", "1", "--reason", "проверка сценария")
+	main("step", "finish", "demo", "1")
+	assert.Contains(t, runAt(wtSubdir, CodeOK, "check", "fast"), "passed")
+	main("gate", "accept", "demo", "1")
 
-	mustRun(t, root, "step", "start", "demo", "2")
+	main("step", "start", "demo", "2")
 	vcstest.Write(t, wt, map[string]string{"b.go": "package a\n"})
-	mustRun(t, root, "step", "finish", "demo", "2")
-	mustRun(t, root, "gate", "rollback", "demo", "2")
+	main("step", "finish", "demo", "2")
+	runAt(wtSubdir, CodeOK, "gate", "rollback", "demo", "2")
+	assert.Contains(t, runAt(wtSubdir, CodeOK, "check", "full"), "passed")
+	assert.JSONEq(t, runOut, main("run", "show", runDoc.Run.ID, "--json"))
 
 	report := readFile(t, wt, "openspec/changes/demo/report.md")
 	assert.Contains(t, report, "## 1. Первый — accepted")
 	assert.Contains(t, report, "попытка 2")
 	assert.NotContains(t, report, "2. Второй")
 	assert.NoFileExists(t, filepath.Join(wt, "b.go"))
-	refs := vcstest.Git(t, root, "for-each-ref", "--format=%(refname)", "refs/sdd/")
-	for _, ref := range []string{"refs/sdd/demo/1/1/pre", "refs/sdd/demo/1/1/post", "refs/sdd/demo/1/2/post", "refs/sdd/demo/2/1/post"} {
-		assert.Contains(t, refs, ref)
+	key := fixtureScopeKey(".")
+	prefix := "refs/sdd-v2/projects/" + key + "/demo/"
+	refs := vcstest.Git(t, root, "for-each-ref", "--format=%(refname)", prefix)
+	for _, ref := range []string{"1/1/pre", "1/1/post", "1/2/post", "2/1/post"} {
+		assert.Contains(t, refs, prefix+ref)
 	}
 	assert.Equal(t, statusBefore, vcstest.Git(t, root, "status", "--porcelain"))
 	assert.Equal(t, headBefore, vcstest.Git(t, root, "rev-parse", "HEAD"))
-	assert.Equal(t, headBefore, vcstest.Git(t, root, "rev-parse", "change/demo"))
+	assert.Equal(t, headBefore, vcstest.Git(t, root, "rev-parse", "refs/heads/sdd-v2/change/"+key+"/demo"))
 }
 
 func mustRun(t *testing.T, root string, args ...string) string {
@@ -467,7 +525,7 @@ func readFile(t *testing.T, dir, name string) string {
 // made outside sdd.
 func replacePre(t *testing.T, root, pre string) {
 	t.Helper()
-	file := filepath.Join(root, ".sdd", "gates", "demo", "1", "gate.yaml")
+	file := filepath.Join(fixtureScopePath(root, "."), "gates", "demo", "1", "gate.yaml")
 	data, err := os.ReadFile(file)
 	require.NoError(t, err)
 	hash := regexp.MustCompile(`pre: [0-9a-f]+`)
@@ -488,7 +546,7 @@ func TestErrorTextHasNoControlCharacters(t *testing.T) {
 			name: "имя файла из worktree",
 			setup: func(t *testing.T, root string) {
 				pendingStep(t, root)
-				wt := filepath.Join(root, ".sdd", "wt", "demo")
+				wt := fixtureChangeWorktree(root, "demo")
 				vcstest.Write(t, wt, map[string]string{"evil\x1b]0;TITLE\a" + rtl + ".go": "package a\n"})
 			},
 			args: []string{"gate", "accept", "demo", "1"},
@@ -586,7 +644,8 @@ func TestWorktreePathFromProjectSubdirectory(t *testing.T) {
 			stdout, code, err := exec(t, "step", "start", "demo", "1")
 
 			require.Equal(t, CodeOK, code, err)
-			assert.Contains(t, stdout, "worktree: ../.sdd/wt/demo")
+			worktree := filepath.Join(fixtureScopePath("", "proj"), "wt", "demo")
+			assert.Contains(t, stdout, "worktree: "+filepath.Join("..", worktree))
 		})
 	}
 }

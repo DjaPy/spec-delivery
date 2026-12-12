@@ -244,7 +244,7 @@ func TestFeatureStatusFromRegistryToArchive(t *testing.T) {
 	assert.JSONEq(t, "false", string(active[0].Rows[0].Groomed))
 
 	mustRun(t, root, "step", "start", "demo", "1")
-	wt := filepath.Join(root, ".sdd", "wt", "demo")
+	wt := fixtureChangeWorktree(root, "demo")
 	vcstest.Write(t, wt, map[string]string{"a.go": "package a // шаг\n"})
 	mustRun(t, root, "step", "finish", "demo", "1")
 	mustRun(t, root, "gate", "accept", "demo", "1", "--reason", "проверка приёмки")
@@ -308,6 +308,81 @@ func TestFeatureStatusFromRegistryToArchive(t *testing.T) {
 	assert.Contains(t, human, "принято шагов — 1")
 }
 
+func TestMonorepoRunAndFeatureStatus(t *testing.T) {
+	const (
+		messages = "projects/messages"
+		feed     = "projects/feed"
+		change   = "openspec/changes/search"
+	)
+	files := map[string]string{}
+	for _, projectPath := range []string{messages, feed} {
+		files[projectPath+"/features/inbox/context.md"] = "Поиск по входящим сообщениям.\n"
+		files[projectPath+"/features/inbox/tasks.md"] = "- [ ] search - Сделать поиск deps: none\n"
+		files[projectPath+"/"+change+"/proposal.md"] = "## Mode\n\ninteractive\n"
+		files[projectPath+"/"+change+"/tasks.md"] = openTasks
+		files[projectPath+"/sdd.yaml"] = "checks:\n  fast:\n    - {name: project-local, run: 'test -f output.txt'}\n"
+	}
+	main := vcstest.Init(t, files)
+	bin := t.TempDir()
+	const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then printf '0.84.2\n'; exit; fi
+cat >/dev/null
+printf 'результат\n' > output.txt
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "pi"), []byte(script), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	type projectRun struct {
+		root, workProject, id, out string
+	}
+	runs := make(map[string]projectRun)
+	for _, projectPath := range []string{feed, messages} {
+		root := filepath.Join(main, projectPath)
+		out, code := run(t, root, "step", "run", "search", "1", "--agent", "pi", "--json")
+		require.Equal(t, CodeGatePending, code, out)
+		record := reviewRunOutput(t, out)
+		require.NotEmpty(t, record.ID)
+		state := fixtureScopePath(main, projectPath)
+		workProject := filepath.Join(state, "wt", "search", projectPath)
+		assert.FileExists(t, filepath.Join(workProject, "output.txt"))
+		assert.FileExists(t, filepath.Join(state, "runs", record.ID+".yaml"))
+		runs[projectPath] = projectRun{root, workProject, record.ID, out}
+	}
+	origin, sibling := runs[messages], runs[feed]
+	require.NotEqual(t, origin.id, sibling.id)
+	for _, tc := range []struct{ own, foreign projectRun }{{origin, sibling}, {sibling, origin}} {
+		shown := mustRun(t, tc.own.workProject, "run", "show", tc.own.id, "--json")
+		assert.JSONEq(t, tc.own.out, shown)
+		out, code, err := exec(t, "run", "show", tc.foreign.id, "--root", tc.own.root, "--json")
+		require.Error(t, err)
+		assert.Equal(t, CodeNotFound, code, out)
+		assert.Empty(t, out)
+	}
+
+	vcstest.Write(t, sibling.workProject, map[string]string{
+		change + "/tasks.md": openTasks + "\n## Open questions\n\n- [ ] Уточнить соседнюю задачу.\n",
+	})
+	siblingBefore := featureStatus(t, sibling.root, "inbox")
+	mustRun(t, origin.root, "gate", "accept", "search", "1")
+	originFeature := featureStatus(t, origin.root, "inbox")
+	siblingFeature := featureStatus(t, sibling.root, "inbox")
+
+	require.Len(t, originFeature, 1)
+	require.Len(t, originFeature[0].Rows, 1)
+	own := originFeature[0].Rows[0]
+	assert.Equal(t, filepath.Join(origin.workProject, change), own.SourcePath)
+	assert.Equal(t, filepath.Join(origin.workProject, change, "report.md"), own.ReportPath)
+	assert.Equal(t, "present", own.ReportState)
+	assert.JSONEq(t, "true", string(own.Groomed))
+	require.Len(t, siblingFeature, 1)
+	require.Len(t, siblingFeature[0].Rows, 1)
+	other := siblingFeature[0].Rows[0]
+	assert.Equal(t, siblingBefore, siblingFeature)
+	assert.Equal(t, filepath.Join(sibling.workProject, change), other.SourcePath)
+	assert.Equal(t, "missing", other.ReportState)
+	assert.JSONEq(t, "false", string(other.Groomed))
+	assert.Contains(t, other.GroomedReason, "открытые вопросы")
+}
+
 // unchangedFeatureStatus checks .sdd/ too: git status misses new and modified files there.
 func unchangedFeatureStatus(t *testing.T, root string) []featureStatusView {
 	t.Helper()
@@ -345,7 +420,7 @@ func TestFeatureStatusRejectsAnUnrelatedWorktree(t *testing.T) {
 		"features/search/tasks.md":   "- [ ] demo - Сделать поиск deps: none\n",
 	})
 	mustRun(t, root, "step", "start", "demo", "1")
-	wt := filepath.Join(root, ".sdd", "wt", "demo")
+	wt := fixtureChangeWorktree(root, "demo")
 	vcstest.Git(t, wt, "switch", "-c", "unrelated")
 
 	out, code, err := exec(t, "feature", "status", "search", "--json", "--root", root)

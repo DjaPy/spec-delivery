@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-
-	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
 func (r *session) reserve(ctx context.Context) error {
@@ -60,7 +58,7 @@ func (r *session) claimParent(ctx context.Context) (claimBase, error) {
 	if r.record.Coordination == Local {
 		return claimBase{parent: r.record.Base}, nil
 	}
-	ref := vcs.ChainBranch(r.key)
+	ref := r.repo.ChainBranch(r.key)
 	tip, err := r.repo.RemoteChain(ctx, ref)
 	if err != nil {
 		return claimBase{}, fmt.Errorf("прочитать общее закрепление: %w", err)
@@ -110,7 +108,7 @@ func (r *session) planAt(ctx context.Context, commit string) (Plan, []byte, erro
 }
 
 func (r *session) publish(ctx context.Context, before, after string) error {
-	ref := vcs.ChainBranch(r.key)
+	ref := r.repo.ChainBranch(r.key)
 	current, err := r.repo.RemoteChain(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("сверить ветку перед публикацией: %w", err)

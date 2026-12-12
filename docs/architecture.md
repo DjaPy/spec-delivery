@@ -21,7 +21,7 @@ flowchart LR
   Human --> CLI["sdd commands"]
   Human --> UI["DSH panel"]
   UI -->|"Typert Remote"| Host["DSH Host plugin"]
-  Host -->|"JSON-RPC v1 over stdio"| Serve["sdd serve"]
+  Host -->|"JSON-RPC v2 over stdio"| Serve["sdd serve"]
   CLI --> Ops["Shared sdd operations"]
   Serve --> Ops
   Ops --> Docs
@@ -39,11 +39,13 @@ flowchart LR
 | `openspec/changes/`, `openspec/changes/archive/` | Change documents and reports on accepted steps |
 | `features/<name>/` | Feature brief, change registry with dependencies, and chain plans |
 | `sdd.yaml` | Fast and full check commands and reviewer configuration |
-| `.sdd/wt/`, `.sdd/gates/`, `.sdd/runs/` | Worktrees, gate attempts and comments, and run and check records |
-| `refs/sdd/*` | Snapshots and internal Git refs; taking a snapshot does not move the change branch |
+| `.sdd/projects-v2/<key>/{wt,gates,runs}/` | Worktrees, gate attempts and comments, and run and check records in the main Git worktree |
+| `refs/sdd-v2/projects/<key>/*` | Snapshots and internal Git refs; taking a snapshot does not move the change branch |
 
-Closing the panel does not affect stored state. Gates and runs are scoped to the Git
-root. Regular commands can use an OpenSpec root in a subdirectory.
+Closing the panel does not affect stored state. The canonical relative OpenSpec
+project path in Git determines `<key>`, including `.` for a root project. The
+project scope is shared across checkouts of that repository, isolates commands and
+records but does not narrow a snapshot to the project directory.
 
 ## `sdd` components
 
@@ -51,7 +53,7 @@ root. Regular commands can use an OpenSpec root in a subdirectory.
 | --- | --- |
 | `cmd/sdd`, `internal/cli`, `internal/cliout` | Entry point, commands, exit codes, text output, and JSON schemas |
 | `internal/ops` | Operations shared by the CLI and server: reading state, running work, and accepting results |
-| `internal/serve`, `internal/serve/wire` | JSON-RPC v1 methods and parameters, `Content-Length` framing, errors, and notifications |
+| `internal/serve`, `internal/serve/wire` | JSON-RPC v2 methods, connection-bound project scope, `Content-Length` framing, errors, and notifications |
 | `internal/observe` | Monitoring artifacts, worktrees, and saved state for `serve` and `watch` |
 | `internal/project`, `internal/mdscan`, `internal/tasksmd`, `internal/model`, `internal/change` | Safe project reads, shared Markdown parsing, and the readiness model and calculation |
 | `internal/lint`, `internal/feature` | Artifact validation and feature views covering dependencies and acceptance |
@@ -113,13 +115,13 @@ execution. The panel displays the saved graph; chain controls remain in the CLI.
   mean “read state again,” not “repeat the request.” If the connection drops after a
   write is sent, its outcome may be unknown. Writes are not retried automatically.
 
-In v1, `initialize` reports the OpenSpec root, whereas `gate/list` reports the Git root.
-`run/list` does not report a root. If the roots differ or the Host cannot verify the
-scope, the panel still shows briefs and changes, but hides gates and runs and blocks
-writes. Scope verification and mutation are separate requests. The protocol cannot
-verify the scope atomically with a write or distinguish records from multiple OpenSpec
-projects in one Git repository. To run work through the panel, use one OpenSpec project
-whose root matches the Git root.
+In v2, `initialize` reports the OpenSpec root without waiting for Git or the observer.
+`project/context` establishes the project scope separately. The Host checks the
+connection's `scopeId` in state responses and notifications and supplies it on writes.
+The server matches that token against its own bound workspace and checks the gate
+version under that workspace's lock. The OpenSpec and Git roots need not match. If
+scope cannot be established, the panel still shows briefs and changes but hides gates
+and runs. Even with a valid scope, a write cannot extend the session sandbox.
 
 ## Status and plans
 
@@ -127,6 +129,8 @@ whose root matches the Git root.
   [DSH panel](../openspec/specs/dsh-panel/spec.md) have been implemented. The owner
   confirmed acceptance for both [serve-protocol](../openspec/changes/archive/2026-12-11-serve-protocol/tasks.md#acceptance)
   and [dsh-panel](../openspec/changes/archive/2026-12-11-dsh-panel/tasks.md#acceptance).
+  The [project scope change](../openspec/changes/monorepo-project-scope/design.md)
+  describes the v2 transition and tracks its separate acceptance.
 - `sdd init` and automatic installation of skills and adapters remain part of the
   [installation milestone](design.md#9-openspec-change-milestones). Packaging a prerelease
   manually does not complete that milestone.

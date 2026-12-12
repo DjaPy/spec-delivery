@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { isAbsolute } from 'node:path';
-import { PanelError, confirmSddExit, sessionTarget, spawnSdd, stopSdd } from './process.js';
+import { isAbsolute, win32 } from 'node:path';
+import { PanelError, confirmSddExit, sessionTarget, spawnSdd, stopSdd, writeRestriction } from './process.js';
+import { validArtifactResponse, validExecutionResponse } from './response.js';
 import { SddConnection } from './transport.js';
 
 const parts = { changes: 'status', features: 'feature/status', gates: 'gate/list', runs: 'run/list' };
-const events = new Set(['state/changed', 'gate/pending', 'run/progress']);
+const subjectEvents = new Set(['gate/pending', 'run/progress']);
 const decisions = new Map([['accept', 'gate/accept'], ['refine', 'gate/refine'], ['rollback', 'gate/rollback'], ['comment', 'gate/comment']]);
 const timeoutMs = 12_000;
 const processScopes = new WeakMap();
@@ -40,7 +41,7 @@ export function createPanel(ctx, executable) {
     return pending;
   }
 
-  async function acquire(session, signal) {
+  async function acquire(session, signal, restartLost = false) {
     const id = session.id;
     for (;;) {
       signal.throwIfAborted();
@@ -50,7 +51,7 @@ export function createPanel(ctx, executable) {
       }
       const target = sessionTarget(ctx, session);
       let entry = entries.get(id);
-      if (entry && (entry.key !== target.key || entry.session !== session)) {
+      if (entry && (entry.key !== target.key || entry.session !== session || (restartLost && entry.scopeLost))) {
         entry.close();
         entry = undefined;
       }
@@ -140,7 +141,7 @@ export function createPanel(ctx, executable) {
     },
     async *watch(session, signal) {
       signal.throwIfAborted();
-      const lease = await acquire(session, signal);
+      const lease = await acquire(session, signal, true);
       const { entry } = lease;
       let version = -1;
       try {
@@ -176,6 +177,8 @@ function createEntry(ctx, executable, session, target, forget) {
   let pending;
   let stopping;
   let failure;
+  let scope;
+  let scopeLoss;
   const invalidate = () => {
     version++;
     dirty = true;
@@ -186,8 +189,8 @@ function createEntry(ctx, executable, session, target, forget) {
   let rpc;
   const initialized = process.then(async handle => {
     rpc = new SddConnection(handle);
-    rpc.onNotification(({ method }) => {
-      if (events.has(method)) invalidate();
+    rpc.onNotification(({ method, params }) => {
+      if (method === 'state/changed' || (!scopeLoss && scope && subjectEvents.has(method) && params?.scopeId === scope.scopeId)) invalidate();
     });
     rpc.onClose(error => {
       failure = error;
@@ -241,6 +244,109 @@ function createEntry(ctx, executable, session, target, forget) {
     }
   }
 
+  function loseScope(cause) {
+    if (!scopeLoss) {
+      scopeLoss = new PanelError('scope-conflict', 'Подключение потеряло область проекта. Подключитесь заново; действие не будет повторено автоматически.', { cause });
+      invalidate();
+    }
+    return scopeLoss;
+  }
+
+  async function scopedRequest(method, params, signal) {
+    if (scopeLoss) throw scopeLoss;
+    try {
+      return await rpc.request(method, params, { signal });
+    } catch (error) {
+      if (error?.code === -32005) loseScope(error);
+      throw error;
+    }
+  }
+
+  async function projectScope(root, signal, refresh = false) {
+    if (scopeLoss) throw scopeLoss;
+    if (scope && !refresh) return scope;
+    let value;
+    try {
+      value = await scopedRequest('project/context', {}, signal);
+    } catch (error) {
+      if (error?.code === -32004 || error?.code === -32005) throw error;
+      if (scopeLoss) throw scopeLoss;
+      throw new PanelError('scope-unavailable', 'Не удалось получить область проекта от sdd.', { cause: error });
+    }
+    if (scopeLoss) throw scopeLoss;
+    if (!validContext(value, root)) {
+      if (scope) throw loseScope();
+      throw new PanelError('scope-unavailable', 'Не удалось подтвердить область проекта по ответу sdd.');
+    }
+    if (scope && (value.scopeId !== scope.scopeId || value.gitRoot !== scope.gitRoot || value.projectPath !== scope.projectPath)) {
+      throw loseScope();
+    }
+    scope ??= value;
+    return scope;
+  }
+
+  function scopedDocument(method, value, project, params) {
+    if (scopeLoss) throw scopeLoss;
+    if (value?.scopeId !== project.scopeId) throw loseScope();
+    const { scopeId: _token, ...doc } = value;
+    if (method === 'run/list') {
+      if (doc.schema !== 1 || (doc.root !== undefined && doc.root !== project.gitRoot)) {
+        throw new PanelError('response-schema', 'Некорректная схема или корень в ответе sdd.');
+      }
+    } else {
+      requireDocumentRoot(method === 'apply' || method === 'step/run' ? doc.run : doc, project.gitRoot);
+    }
+    if (!validExecutionResponse(method, doc, params)) {
+      throw new PanelError('response-schema', 'Некорректные данные гейта или прогона в ответе sdd.');
+    }
+    return doc;
+  }
+
+  async function readOverview(root) {
+    const signal = lifetime.signal;
+    const issues = new Map();
+    const issue = (part, error) => {
+      const scopeCode = error?.code === -32004 ? 'scope-unavailable' : error?.code === -32005 ? 'scope-conflict' : undefined;
+      const code = String(scopeCode ?? error?.data?.sddCode ?? error?.data?.kind ?? error?.code ?? 'read-failed');
+      issues.set(part, { part, code, message: error?.message ?? 'Не удалось прочитать состояние SDD.' });
+    };
+    const read = async (part, project) => {
+      const method = parts[part];
+      const current = deadline(signal);
+      try {
+        if (project) return scopedDocument(method, await scopedRequest(method, {}, current), project);
+        return requireArtifactDocument(method, await rpc.request(method, {}, { signal: current }), root);
+      } catch (error) {
+        issue(part, error);
+        const partial = part === 'features' ? error?.data?.partial : undefined;
+        return partial?.schema === 1 && partial.root === root && validArtifactResponse(method, partial) ? partial : null;
+      }
+    };
+    const noExecution = { gitRoot: null, gates: null, runs: null, writable: false };
+    const readExecution = async () => {
+      let project;
+      try {
+        project = await projectScope(root, deadline(signal));
+      } catch (error) {
+        issue('gates', error);
+        issue('runs', error);
+        return noExecution;
+      }
+      const { gitRoot } = project;
+      const [gates, runs, restriction] = await Promise.all([read('gates', project), read('runs', project), writeRestriction(target.policy, gitRoot)]);
+      if (restriction?.code === 'sandbox-write-blocked') issue('write', restriction);
+      return { gitRoot, gates, runs, writable: gates !== null && !restriction };
+    };
+    const [changes, features, execution] = await Promise.all([read('changes'), read('features'), readExecution()]);
+    signal.throwIfAborted();
+    if (scopeLoss) {
+      issue('gates', scopeLoss);
+      issue('runs', scopeLoss);
+      issues.delete('write');
+    }
+    return { root, changes, features, ...(scopeLoss ? noExecution : execution), issues: [...issues.values()] };
+  }
+
   return {
     uses: 0,
     key: target.key,
@@ -248,19 +354,26 @@ function createEntry(ctx, executable, session, target, forget) {
     generation,
     invalidateTarget,
     get version() { return version; },
+    get scopeLost() { return Boolean(scopeLoss); },
     listen(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     async mutate(method, params, admission) {
-      const { rpc, root, methods } = await abortable(initialized, admission);
+      const { root, methods } = await abortable(initialized, admission);
       checkTarget();
       admission.throwIfAborted();
       if (!methods.has(method)) {
         throw new PanelError('method-unavailable', 'Этот бинарь sdd не поддерживает выбранное действие.');
       }
+      let project;
       try {
-        await readGateScope(rpc, root, deadline(AbortSignal.any([admission, lifetime.signal])));
+        const current = deadline(AbortSignal.any([admission, lifetime.signal]));
+        project = await projectScope(root, current, true);
+        const restriction = await writeRestriction(target.policy, project.gitRoot);
+        if (restriction) throw restriction;
+        const gates = await scopedRequest(parts.gates, {}, current);
+        scopedDocument(parts.gates, gates, project);
       } catch (error) {
         checkTarget();
         admission.throwIfAborted();
@@ -270,12 +383,10 @@ function createEntry(ctx, executable, session, target, forget) {
       checkTarget();
       admission.throwIfAborted();
       try {
-        const result = await rpc.request(method, params, { signal: lifetime.signal });
+        const result = await scopedRequest(method, { ...params, scopeId: project.scopeId }, lifetime.signal);
         checkTarget();
-        requireDocumentRoot(method === 'step/run' || method === 'apply' ? result?.run : result, root);
-        return result;
+        return scopedDocument(method, result, project, params);
       } catch (error) {
-        // A generic v1 error can occur after a write, for example while building the response.
         if (typeof error?.code === 'number' && ![-32000, -32603].includes(error.code)) throw error;
         if (error?.code === 'SDD_BUSY') throw new PanelError('busy', 'Много ожидающих запросов SDD.', { cause: error });
         throw new PanelError('outcome-unknown', 'Не удалось подтвердить результат. Перечитайте состояние; не повторяйте действие автоматически.', { cause: error });
@@ -287,29 +398,30 @@ function createEntry(ctx, executable, session, target, forget) {
       const current = deadline(AbortSignal.any([signal, lifetime.signal]));
       const { rpc, root } = await abortable(initialized, current);
       checkTarget();
-      if (method !== 'status') {
-        try {
-          await readGateScope(rpc, root, current);
-          if (snapshot?.state.gates === null && !dirty && !pending) invalidate();
-        } catch (error) {
-          checkTarget();
-          signal.throwIfAborted();
-          if (snapshot?.state.gates != null) invalidate();
-          throw error;
-        }
+      if (method === 'status') {
+        const doc = await rpc.request(method, params, { signal: current });
         checkTarget();
+        return requireArtifactDocument(method, doc, root);
       }
-      const doc = await rpc.request(method, params, { signal: current });
-      checkTarget();
-      return requireDocumentRoot(doc, root);
+      try {
+        const project = await projectScope(root, current);
+        const doc = await scopedRequest(method, params, current);
+        checkTarget();
+        const result = scopedDocument(method, doc, project, params);
+        if (snapshot?.state.gates === null && !dirty && !pending) invalidate();
+        return result;
+      } catch (error) {
+        if (error?.code === -32004 && snapshot?.state.gates != null) invalidate();
+        throw error;
+      }
     },
     async read() {
       checkTarget();
       if (!pending && dirty) {
         dirty = false;
         const revision = version;
-        pending = initialized.then(async ({ rpc, root }) => {
-          const state = await readOverview(rpc, root, target, lifetime.signal);
+        pending = initialized.then(async ({ root }) => {
+          const state = await readOverview(root);
           snapshot = { state: { ...state, generation }, revision };
         }).finally(() => { pending = undefined; });
       }
@@ -326,22 +438,35 @@ async function handshake(rpc, signal) {
   const waiting = AbortSignal.any([signal, timeout]);
   let value;
   try {
-    value = await rpc.request('initialize', { protocol: 1 }, { signal: waiting });
+    value = await rpc.request('initialize', { protocol: 2 }, { signal: waiting });
   } catch (error) {
     if (error?.code === 'ABORT_ERR' && timeout.aborted && error.cause === timeout.reason) {
       throw new PanelError('initialize-timeout', `sdd не ответил на initialize за ${timeoutMs / 1_000} с.`, { cause: error });
     }
+    if (error?.code === -32602) throw incompatibleProtocol(error);
     throw error;
   }
-  if (value?.protocol !== 1 || !isAbsoluteRoot(value.root) || !Array.isArray(value.methods)
-      || !Object.values(parts).every(method => value.methods.includes(method))) {
-    throw new PanelError('protocol-version', 'Бинарь sdd не поддерживает нужные методы протокола 1.');
+  if (value?.protocol !== 2 || !isAbsoluteRoot(value.root) || !Array.isArray(value.methods)
+      || !['project/context', ...Object.values(parts)].every(method => value.methods.includes(method))) {
+    throw incompatibleProtocol();
   }
   return value;
 }
 
+function incompatibleProtocol(cause) {
+  return new PanelError('protocol-version', 'Бинарь sdd не поддерживает нужные методы протокола 2. Обновите CLI и панель до совместимых версий.', { cause });
+}
+
 function isAbsoluteRoot(root) {
   return typeof root === 'string' && isAbsolute(root) && !root.includes('\0');
+}
+
+function validContext(value, root) {
+  if (value?.root !== root || !isAbsoluteRoot(value.gitRoot) || typeof value.scopeId !== 'string'
+      || !value.scopeId.trim() || value.scopeId.includes('\0')) return false;
+  const path = value.projectPath;
+  if (typeof path !== 'string' || win32.isAbsolute(path) || path.includes('\\') || path.includes('\0')) return false;
+  return path === '.' || path.split('/').every(part => part && part !== '.' && part !== '..');
 }
 
 function requireDocumentRoot(doc, root) {
@@ -351,64 +476,12 @@ function requireDocumentRoot(doc, root) {
   return doc;
 }
 
-async function readGateScope(rpc, root, signal) {
-  // v1 uses the Git root for gates and runs, but run/list has no root of its own.
-  // Compare the roots on every sensitive request; same root does not attribute individual records.
-  const unverified = 'Не удалось подтвердить корень Git через gate/list. Гейты, прогоны и действия недоступны.';
-  let doc;
-  try {
-    doc = await rpc.request(parts.gates, {}, { signal });
-  } catch (cause) {
-    throw new PanelError('scope-unverified', unverified, { cause });
-  }
-  if (doc?.schema !== 1 || !isAbsoluteRoot(doc.root) || !Array.isArray(doc.gates)) {
-    throw new PanelError('scope-unverified', unverified);
-  }
-  if (doc.root !== root) {
-    throw new PanelError('scope-mismatch', 'Корень Git не совпадает с корнем проекта OpenSpec. Гейты, прогоны и действия недоступны в этом подключении.');
+function requireArtifactDocument(method, doc, root) {
+  requireDocumentRoot(doc, root);
+  if (!validArtifactResponse(method, doc)) {
+    throw new PanelError('response-schema', 'Некорректные данные изменений или продуктовых задач в ответе sdd.');
   }
   return doc;
-}
-
-async function readOverview(rpc, root, target, signal) {
-  const issues = [];
-  const issue = (part, error) => {
-    const code = String(error?.data?.sddCode ?? error?.data?.kind ?? error?.code ?? 'read-failed');
-    issues.push({ part, code, message: error?.message ?? 'Не удалось прочитать состояние SDD.' });
-  };
-  const read = async (part, validate) => {
-    try {
-      return validate(await rpc.request(parts[part], {}, { signal: deadline(signal) }));
-    } catch (error) {
-      issue(part, error);
-      const partial = part === 'features' ? error?.data?.partial : undefined;
-      return partial?.schema === 1 && partial.root === root ? partial : null;
-    }
-  };
-  const readExecution = async () => {
-    let gates;
-    try {
-      gates = await readGateScope(rpc, root, deadline(signal));
-    } catch (error) {
-      issue('gates', error);
-      issue('runs', error);
-      return { gates: null, runs: null };
-    }
-    const runs = await read('runs', doc => {
-      if (doc?.schema !== 1 || !Array.isArray(doc.runs) || (doc.root !== undefined && doc.root !== root)) {
-        throw new PanelError('response-schema', 'Некорректная схема или корень в ответе sdd.');
-      }
-      return doc;
-    });
-    return { gates, runs };
-  };
-  const [changes, features, { gates, runs }] = await Promise.all([
-    read('changes', doc => requireDocumentRoot(doc, root)),
-    read('features', doc => requireDocumentRoot(doc, root)),
-    readExecution(),
-  ]);
-  signal.throwIfAborted();
-  return { root, writable: gates !== null && target.policy.mode !== 'read-only', changes, features, gates, runs, issues };
 }
 
 function deadline(signal) {

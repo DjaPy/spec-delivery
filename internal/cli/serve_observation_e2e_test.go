@@ -61,7 +61,7 @@ func TestServeSubprocessInitialObservationDoesNotBlockReads(t *testing.T) {
 	root := runnableProject(t)
 	sdd := newSubprocessSDD(t, root)
 	sdd.run(t, "step", "start", "demo", "1")
-	worktree := filepath.Join(root, ".sdd", "wt", "demo")
+	worktree := fixtureChangeWorktree(root, "demo")
 	vcstest.Write(t, worktree, map[string]string{"a.txt": "первая версия\n"})
 	sdd.run(t, "step", "finish", "demo", "1")
 	workspace, err := gate.Open(t.Context(), root)
@@ -72,20 +72,22 @@ func TestServeSubprocessInitialObservationDoesNotBlockReads(t *testing.T) {
 	client := sdd.connect(t, env)
 	waitForFirstScan(t, barrier)
 	require.Contains(t, string(client.call(t, "status", nil)), `"demo"`)
-	before := readGate(t, client.call(t, "gate/list", nil))
-	client.call(t, "initialize", map[string]int{"protocol": 1})
+	project := client.bindScope(t)
+	before := readGate(t, client.callScoped(t, "gate/list", nil))
+	client.call(t, "initialize", map[string]int{"protocol": 2})
+	require.Equal(t, project, client.bindScope(t))
 	require.Empty(t, client.events, "первый проход ещё не завершён")
 
 	vcstest.Write(t, worktree, map[string]string{"a.txt": "версия до первого снимка\n"})
 	sdd.run(t, "step", "finish", "demo", "1")
 	vcstest.Write(t, barrier, map[string]string{"release": ""})
 	require.True(t, initialObservation(client.read(t)), "первое уведомление — только перечитывание")
-	after := readGate(t, client.call(t, "gate/list", nil))
+	after := readGate(t, client.callScoped(t, "gate/list", nil))
 	require.NotEqual(t, before.Post, after.Post)
 
 	vcstest.Write(t, worktree, map[string]string{"a.txt": "версия после первого снимка\n"})
 	sdd.run(t, "step", "finish", "demo", "1")
-	updated := readGate(t, client.call(t, "gate/list", nil))
+	updated := readGate(t, client.callScoped(t, "gate/list", nil))
 	waitForPendingGate(t, client, updated)
 	for _, msg := range client.events {
 		require.False(t, initialObservation(msg), "повторный initialize запустил ещё один первый проход")
@@ -129,7 +131,7 @@ func TestServeSubprocessInitialObservationWithFullDiagnostics(t *testing.T) {
 	env := []string{"GIT_CONFIG_GLOBAL=" + filepath.Join(config, "bad-config")}
 	proc := sdd.startWithDiagnostics(t, env, writer, "serve", "--stdio")
 	client := &subprocessRPC{liveSDD: proc, frames: wire.NewReader(proc.stdout)}
-	client.call(t, "initialize", map[string]int{"protocol": 1})
+	client.call(t, "initialize", map[string]int{"protocol": 2})
 	require.True(t, initialObservation(client.read(t)))
 	client.close(t)
 }

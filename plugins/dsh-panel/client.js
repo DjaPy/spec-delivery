@@ -37,8 +37,16 @@ window.__ModuleLoader__.load({
         default: return false;
       }
     };
-    const overviewShape = value => fieldsOf(value, { root: isString, generation: uuid,
-      writable: value => typeof value === 'boolean', changes: json, features: json, gates: json, runs: json,
+    const records = (value, check = record) => Array.isArray(value) && value.every(check);
+    const named = value => record(value) && isString(value.name) && value.name.length > 0;
+    const changesShape = doc => records(doc.changes, change => named(change)
+      && (change.sections === undefined || records(change.sections)));
+    const featuresShape = doc => records(doc.features, feature => named(feature) && records(feature.rows)
+      && (feature.issues == null || records(feature.issues)));
+    const artifactShape = (doc, root, shape) => doc === null || (record(doc) && doc.schema === 1 && doc.root === root && shape(doc) && json(doc));
+    const overviewShape = value => fieldsOf(value, { root: isString, gitRoot: value => value === null || isString(value), generation: uuid,
+      writable: value => typeof value === 'boolean', changes: doc => artifactShape(doc, value.root, changesShape),
+      features: doc => artifactShape(doc, value.root, featuresShape), gates: json, runs: json,
       issues: value => Array.isArray(value) && value.every(issue => fieldsOf(issue,
         { part: isString, code: isString, message: isString })) });
     const strict = (typeSymbol, check = json) => {
@@ -604,6 +612,25 @@ window.__ModuleLoader__.load({
       return decisionInput(input) ? input : null;
     }
 
+    function confirmedDecision(doc, input) {
+      if (!Array.isArray(doc?.gates) || doc.gates.length !== 1) return false;
+      const [gate] = doc.gates;
+      if (!record(gate) || !Object.keys(gateFields).every(key => gate[key] === input[key])) return false;
+      switch (input.action) {
+        case 'accept': return gate.state === 'accepted' && gate.reason === (input.reason?.toWellFormed() || null);
+        case 'refine': return gate.state === 'refined' && gate.refine === input.kind;
+        case 'rollback': return gate.state === 'rolled-back';
+        case 'comment': {
+          const note = Array.isArray(gate.comments) ? gate.comments.at(-1) : null;
+          // Match the one-line comment returned by sdd, not the draft formatting.
+          const text = input.text.toWellFormed().replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+          return gate.state === 'pending' && note?.from === null && note.file === input.file.toWellFormed()
+            && note.line === input.line && note.text === text;
+        }
+        default: return false;
+      }
+    }
+
     function versionView(version, t) {
       return meta(info(t('attempt'), version.attempt ?? t('unknown')),
         info(t('post'), version.post ? rawText(version.post) : t('unknown')));
@@ -923,7 +950,8 @@ window.__ModuleLoader__.load({
     }
 
     const accessLost = error => ['sdd-panel/stale-generation', 'sdd-panel/session-changed', 'sdd-panel/session-unavailable',
-      'sdd-panel/read-only', 'sdd-panel/access-denied', 'remote-access/denied'].includes(error?.code);
+      'sdd-panel/read-only', 'sdd-panel/sandbox-write-blocked', 'sdd-panel/scope-conflict',
+      'sdd-panel/access-denied', 'remote-access/denied'].includes(error?.code);
     const outcomeUnknown = error => !isString(error?.code) || !error.code.startsWith('sdd-panel/')
       || ['sdd-panel/outcome-unknown', 'sdd-panel/disconnected', 'sdd-panel/unavailable', 'sdd-panel/response-schema'].includes(error.code);
     function runOutcome(state, code) {
@@ -932,11 +960,24 @@ window.__ModuleLoader__.load({
       if (code === 0 && state === 'complete') return { key: 'runCompleted', alert: false };
       return { key: 'runError', alert: true };
     }
+    function confirmedRun(doc, sddCode, root, input) {
+      const run = doc?.run;
+      if (doc?.schema !== 1 || doc.root !== root || !record(run) || run.change !== input.change
+        || (input.step !== undefined && run.step !== input.step) || run.agent !== input.agent
+        || run.model !== (input.model?.toWellFormed() || null) || !isString(run.id) || !/^[a-z2-7]{26}$/.test(run.id)
+        || !['running', 'pending', 'complete', 'failed', 'interrupted'].includes(run.state)
+        || !Number.isSafeInteger(sddCode) || sddCode < 0 || typeof run.gatePending !== 'boolean') return false;
+      if (run.gatePending && (!positive(run.attempt) || !hash(run.post) || !inputText(run.step))) return false;
+      if (sddCode === 16) return run.state === 'pending' && run.phase === 'done' && run.gatePending;
+      if (sddCode === 0) return run.state === 'complete' && run.phase === 'done' && run.step === null
+        && !run.gatePending && run.checks?.full?.state === 'passed';
+      return run.state !== 'pending' || run.gatePending;
+    }
     const here = { kind: 'project' };
     const empty = [];
 
     function ProjectPanel({ remote, sessionId, overview, connected, live, reconnect, t }) {
-      const { generation, root } = overview;
+      const { generation, root, gitRoot } = overview;
       const [path, setPath] = React.useState([]);
       const [projectRunsExpanded, setProjectRunsExpanded] = React.useState(false);
       const [draft, setDraft] = React.useState(null);
@@ -976,7 +1017,7 @@ window.__ModuleLoader__.load({
       const headers = runsKnown ? overview.runs.runs : empty;
       const feature = features.find(item => item.name === featureName);
       const activeChanges = new Set(changes.map(item => item.name));
-      const reader = React.useMemo(() => createRunReader(remote, sessionId, root), [remote, sessionId, root]);
+      const reader = React.useMemo(() => createRunReader(remote, sessionId, gitRoot), [remote, sessionId, gitRoot]);
       const stamp = React.useMemo(() => connected ? { overview, epoch } : null, [connected, overview, epoch]);
       const { kind: screen, change, step, id } = page;
       const isChange = screen === 'change' || screen === 'step';
@@ -987,7 +1028,8 @@ window.__ModuleLoader__.load({
         return remote.readChange(sessionId, change, signal);
       }, [remote, reader, sessionId, screen, change, step, expectedRun, screen === 'run' ? stamp : null]);
       const detail = useDetail(load, stamp, (isChange || screen === 'gate' || expectedRun) ? page : null);
-      const doc = docOf(detail.result, root);
+      const detailDoc = docOf(detail.result, screen === 'gate' ? gitRoot : root);
+      const doc = isChange && detailDoc && !changesShape(detailDoc) ? null : detailDoc;
       const changeDoc = rows(doc?.changes).find(item => item.name === change);
       const section = rows(changeDoc?.sections).find(item => stepId(item) === step);
       const gate = rows(doc?.gates).find(item => item.change === change && item.step === step);
@@ -1042,12 +1084,10 @@ window.__ModuleLoader__.load({
           if (owner.signal.aborted || request.detached || live.current?.generation !== generation) return;
           if (method === 'run') {
             const { run: doc, sddCode } = result.value ?? {};
-            if (doc?.schema !== 1 || doc.root !== root || doc.run?.change !== input.change
-              || (input.step && doc.run.step !== input.step) || !text(doc.run.id, 512) || !Number.isSafeInteger(sddCode)) throw new Error('run');
+            if (!confirmedRun(doc, sddCode, gitRoot, input)) throw new Error('run');
             setNotice({ ...runOutcome(doc.run.state, sddCode), run: doc.run, code: sddCode });
           } else {
-            const updated = rows(docOf(result, root)?.gates).some(value => value.change === input.change && value.step === input.step);
-            if (!updated) throw new Error('decide');
+            if (!confirmedDecision(docOf(result, gitRoot), input)) throw new Error('decide');
             setDraft(value => value && sameVersion(value.version, shown) ? null : value);
             setNotice({ key: 'saved' });
             if (originForm?.contains(document.activeElement)) heading.current?.focus();
@@ -1097,8 +1137,9 @@ window.__ModuleLoader__.load({
         if (!writeEnabled || !version || routeVersionChanged || !writableSnapshot(overview, live.current) || invalidated.current === stamp) return;
         setDraft({ action, version, files: rows(gate.files) });
       };
-      const scopeIssue = rows(overview.issues).find(issue => issue.part === 'gates'
-        && ['scope-mismatch', 'scope-unverified'].includes(issue.code));
+      const gateIssue = rows(overview.issues).find(issue => issue.part === 'gates');
+      const scopeIssue = ['scope-unavailable', 'scope-conflict'].includes(gateIssue?.code) ? gateIssue : null;
+      const writeIssue = rows(overview.issues).find(issue => issue.part === 'write');
       const pageTitle = screen === 'project' ? t('overviewTitle') : screen === 'step' ? section?.heading ?? routeLabel(page)
         : screen === 'run' && !scopeIssue && detail.result?.ok ? runLabel(detail.result.value, t) : routeLabel(page);
       const parent = path.at(-2);
@@ -1129,10 +1170,10 @@ window.__ModuleLoader__.load({
             { className: 'sdd-quiet', title: routeLabel(parent) })),
         h('header', { className: 'sdd-page' }, screen !== 'project' && h('span', { className: 'sdd-type' }, t(screen)),
           h('h1', { ref: heading, tabIndex: -1 }, pageTitle), screen === 'run' && muted(rawText(id))),
-        connected && !overview.writable && status(scopeIssue?.message ?? t('readonly'), false, 'warn'),
+        connected && !overview.writable && status(writeIssue?.message ?? gateIssue?.message ?? t('readonly'), false, 'warn'),
         rows(overview.issues).length > 0 && disclosure(t('incomplete'), ...overview.issues.map((issue, index) =>
           h('p', { key: index }, `${issue.part} · ${issue.code}: ${issue.message}`))),
-        (blocked || scopeIssue?.code === 'scope-unverified') && connected
+        (blocked || scopeIssue) && connected
           && h('div', { className: 'sdd-controls' }, button(t('reconnect'), reconnect)),
         busy && connected && status(t('running')),
         busy && connected && runListView(headers.filter(run => run.kind === 'step' && run.state === 'running'), t, showRun, true),

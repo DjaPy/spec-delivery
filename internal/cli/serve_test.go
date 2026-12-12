@@ -19,7 +19,7 @@ func TestServeCleanEOF(t *testing.T) {
 	root := gitProject(t, "## 1. Шаг\n\n- [ ] 1.1 задача\n")
 
 	var stdin, stdout, stderr bytes.Buffer
-	stdin.Write(frame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}`))
+	stdin.Write(frame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}`))
 
 	cmd := NewRoot("test")
 	cmd.SetIn(&stdin)
@@ -32,7 +32,7 @@ func TestServeCleanEOF(t *testing.T) {
 	r := wire.NewReader(&stdout)
 	body, readErr := r.Read()
 	require.NoError(t, readErr)
-	require.Contains(t, string(body), `"protocol":1`)
+	require.Contains(t, string(body), `"protocol":2`)
 	require.Contains(t, string(body), root)
 }
 

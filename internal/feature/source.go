@@ -152,16 +152,16 @@ func inspectSource(row *Row, source documentSource) ([]Issue, error) {
 
 func (v *reader) workingCopy(ctx context.Context, name string) (gate.DocumentWorktree, error) {
 	if !v.workspaceChecked {
-		workspace, err := gate.Open(ctx, v.root)
+		workspace, err := v.lookup(ctx, v.root)
 		switch {
 		case err == nil:
-			v.workspace = &workspace
+			v.workspace = workspace
 		case !errors.Is(err, vcs.ErrNotRepo) && !errors.Is(err, vcs.ErrNoGit):
 			return gate.DocumentWorktree{}, fmt.Errorf("найти рабочие копии: %w", err)
 		}
 		v.workspaceChecked = true
 	}
-	if v.workspace == nil {
+	if v.workspace.Scope().Key == "" {
 		return gate.DocumentWorktree{}, nil
 	}
 	wt, err := v.workspace.DocumentWorktree(ctx, name)

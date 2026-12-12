@@ -28,6 +28,31 @@ type chainScope struct {
 	commonState string
 }
 
+type ChainBase struct {
+	Workspace Workspace
+	Commit    string
+}
+
+func OpenChainBase(ctx context.Context, dir, revision string) (ChainBase, error) {
+	ws, err := Open(ctx, dir)
+	if err != nil {
+		return ChainBase{}, err
+	}
+	base, err := ws.Checkout().ResolveCommit(ctx, revision)
+	if err != nil {
+		return ChainBase{}, fmt.Errorf("проверить исходный коммит: %w", err)
+	}
+	return ChainBase{Workspace: ws, Commit: base}, nil
+}
+
+func (w Workspace) ChainRepository() vcs.Repo {
+	return w.repo
+}
+
+func (w Workspace) ChainBoundaryPrefix() string {
+	return refPrefix + w.scope.Key + "/chain-boundaries/"
+}
+
 func (w Workspace) ChainRunLock(key string) (func(), error) {
 	if !vcs.ValidHash(key) {
 		return nil, errors.New("неверный ключ цепочки")
@@ -117,8 +142,7 @@ func (w Workspace) ChainWorktree(ctx context.Context, key, head string) (Executi
 	if err != nil {
 		return ExecutionProject{}, fmt.Errorf("открыть рабочую копию цепочки: %w", err)
 	}
-	projectDir := filepath.Join(repo.Dir(), filepath.FromSlash(w.prefix))
-	return ExecutionProject{Dir: projectDir, Repo: repo}, nil
+	return w.checkedProjectDirectory(repo)
 }
 
 func (w Workspace) ChainLink(key, id string, attempt int) (Workspace, error) {
@@ -130,14 +154,16 @@ func (w Workspace) ChainLink(key, id string, attempt int) (Workspace, error) {
 	if err := w.checkDirs(chainStepsDir, parent, rel); err != nil {
 		return Workspace{}, err
 	}
-	root, err := os.OpenRoot(w.state)
+	root, err := w.requireState()
 	if err != nil {
 		return Workspace{}, fmt.Errorf("открыть хранилище попыток цепочки: %w", err)
 	}
 	defer root.Close()
-	if err := root.MkdirAll(rel, dirPerm); err != nil {
+	dir, err := openStatePath(root, rel, true)
+	if err != nil {
 		return Workspace{}, fmt.Errorf("открыть каталог попытки цепочки: %w", err)
 	}
+	_ = dir.Close()
 	w.chain = &chainScope{key: key, run: id, attempt: attempt, commonState: w.state}
 	w.state = filepath.Join(w.state, rel)
 	return w, nil
@@ -151,26 +177,20 @@ func (w Workspace) checkedWorktree(ctx context.Context, name, required string) (
 		}
 		return wt, nil
 	}
-	repo, err := w.worktreeRepo(ctx, name)
+	project, err := w.executionProject(ctx, name)
 	if err != nil {
 		return vcs.Worktree{}, err
 	}
-	branch := vcs.ChainBranch(w.chain.key)
-	ok, err := repo.OnBranch(ctx, branch)
-	if err != nil {
-		return vcs.Worktree{}, fmt.Errorf("сверить ветку цепочки: %w", err)
-	}
-	if !ok {
-		return vcs.Worktree{}, vcs.ErrHeadMovedByChain
-	}
-	return vcs.Worktree{Path: repo.Dir(), Branch: branch}, nil
+	branch := w.repo.ChainBranch(w.chain.key)
+	return vcs.Worktree{Path: project.Repo.Dir(), Branch: branch}, nil
 }
 
 func (w Workspace) snapshotPrefix() string {
+	prefix := refPrefix + w.scope.Key + slash
 	if w.chain == nil {
-		return refPrefix
+		return prefix
 	}
-	return refPrefix + "chains/" + w.chain.run + "/" + strconv.Itoa(w.chain.attempt) + "/"
+	return prefix + "chains/" + w.chain.run + "/" + strconv.Itoa(w.chain.attempt) + "/"
 }
 
 func WriteChainArtifact(dir, file string, data []byte) error {

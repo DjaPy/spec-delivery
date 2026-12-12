@@ -158,7 +158,8 @@ func (r *session) openLink(ctx context.Context, link *LinkResult) error {
 }
 
 func (r *session) boundaryRefs(link LinkResult) (ignored, dirs string) {
-	base := fmt.Sprintf("refs/sdd/chain-boundaries/%s/%s/%d/", r.record.ID, link.Change, link.Attempt)
+	prefix := r.service.ws.ChainBoundaryPrefix()
+	base := fmt.Sprintf("%s%s/%s/%d/", prefix, r.record.ID, link.Change, link.Attempt)
 	return base + "ignored", base + "dirs"
 }
 

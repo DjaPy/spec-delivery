@@ -115,7 +115,7 @@ func restoreChainStep(ctx context.Context, repo vcs.Repo, copies Attempt) error 
 }
 
 func (w Workspace) chainStepCopies(ctx context.Context, repo vcs.Repo, a Attempt, file string) (Attempt, error) {
-	branch := vcs.ChainBranch(w.chain.key)
+	branch := w.repo.ChainBranch(w.chain.key)
 	onBranch, err := repo.OnBranch(ctx, branch)
 	if err != nil {
 		return Attempt{}, fmt.Errorf("сверить ветку повтора шага: %w", err)

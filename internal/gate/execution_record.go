@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -284,9 +283,9 @@ func (w Workspace) ExecutionRuntime(id string, assignment []byte) (string, error
 		return "", err
 	}
 	dir := filepath.Join(runsDir, id)
-	root, err := os.OpenRoot(w.state)
+	root, err := w.requireState()
 	if err != nil {
-		return "", fmt.Errorf("открыть каталог состояния: %w", err)
+		return "", err
 	}
 	defer root.Close()
 	if err = root.Mkdir(dir, 0o700); err != nil {

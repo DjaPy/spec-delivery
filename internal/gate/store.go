@@ -38,6 +38,13 @@ const (
 // owner can access a newly created state directory, which holds local results
 // and worktrees.
 func (w Workspace) ensureState() error {
+	if w.scope.Key != "" {
+		root, err := w.scope.openProjectState(true)
+		if root != nil {
+			_ = root.Close()
+		}
+		return err
+	}
 	if err := os.Mkdir(w.state, stateDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf(stateDirErr, w.state, err)
 	}
@@ -53,17 +60,33 @@ func (w Workspace) ensureState() error {
 		return fmt.Errorf(stateDirErr, w.state, err)
 	}
 	defer root.Close()
-	_, err = root.Lstat(ignoreFile)
+	return ensureIgnore(root)
+}
+
+func ensureIgnore(root *os.Root) error {
+	_, err := root.Lstat(ignoreFile)
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf(stateDirErr, w.state, err)
+		return fmt.Errorf(stateDirErr, root.Name(), err)
 	}
 	return writeAtomic(root, ignoreFile, []byte(ignoreAll))
 }
 
 func (w Workspace) openState() (*os.Root, error) {
+	if w.scope.Key != "" {
+		root, err := w.scope.openProjectState(false)
+		if root == nil || err != nil || w.state == w.scope.StatePath() {
+			return root, err
+		}
+		defer root.Close()
+		rel, err := filepath.Rel(w.scope.StatePath(), w.state)
+		if err != nil || !filepath.IsLocal(rel) {
+			return nil, ErrProjectScope
+		}
+		return openStatePath(root, rel, false)
+	}
 	root, err := os.OpenRoot(w.state)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -72,6 +95,15 @@ func (w Workspace) openState() (*os.Root, error) {
 		return nil, fmt.Errorf(stateDirErr, w.state, err)
 	}
 	return root, nil
+}
+
+// Writers must open an already verified namespace rather than follow its absolute path again.
+func (w Workspace) requireState() (*os.Root, error) {
+	root, err := w.openState()
+	if err == nil && root == nil {
+		err = fmt.Errorf(stateDirErr, w.state, fs.ErrNotExist)
+	}
+	return root, err
 }
 
 func (w Workspace) load(change, step string) (Gate, error) {
@@ -265,7 +297,7 @@ func (w Workspace) writeYAML(file string, v any) error {
 	if err != nil {
 		return fmt.Errorf(writeErr, file, err)
 	}
-	root, err := os.OpenRoot(w.state)
+	root, err := w.requireState()
 	if err != nil {
 		return fmt.Errorf(writeErr, file, err)
 	}

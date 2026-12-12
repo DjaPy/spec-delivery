@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, open, readdir, realpath, rmdir, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -15,7 +16,8 @@ const lock = '.browser-fixture/refresh.lock';
 const feature = 'mail-search';
 const change = 'demo';
 const step = '1';
-const worktree = '.sdd/wt/demo';
+const worktrees = `.sdd/projects-v2/${createHash('sha256').update('.').digest('hex')}/wt`;
+const worktree = `${worktrees}/${change}`;
 const artifact = 'search-result.txt';
 const output = `${worktree}/${artifact}`;
 const initialResult = 'результат исполнителя\n';
@@ -66,13 +68,13 @@ set -euC
 if [ "\${1:-}" = "--version" ]; then printf '0.84.2\\n'; exit; fi
 root=\${SDD_BROWSER_ROOT:?}
 case "$(pwd -P)" in
-  ${[change, ...historySteps].map(name => `"$root/.sdd/wt/${name}"`).join('|')})
+  ${[change, ...historySteps].map(name => `"$root/${worktrees}/${name}"`).join('|')})
     printf '%s\\n' 'результат исполнителя' > ${artifact} ;;
   "$root/.browser-fixture/"sdd-review-*)
     test -f inputs/change.diff
     cat >/dev/null
     printf '%s\\n' '{"status":"complete","summary":"Проверено","covered":[7],"findings":[]}' > result.json ;;
-  "$root/.sdd/wt/".chain-*)
+  "$root/${worktrees}/".chain-*)
     prompt=$(cat)
     name=$(printf '%s\\n' "$prompt" | sed -n '1s/^Изменение "\\([^"]*\\)".*/\\1/p')
     case "$name" in ${historyFeatures.flatMap(chainLinks).join('|')}) ;; *) exit 14 ;; esac
@@ -155,7 +157,7 @@ function programs(root, usePi = false) {
   }
   return {
     git: (args, cwd) => command('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd }),
-    sdd: (args, code) => command(sdd, [...args, '--root', root], { code }),
+    sdd: (args, code) => command(sdd, args, { code }),
   };
 }
 
@@ -227,7 +229,7 @@ async function prepare(root, withHistory) {
   const gate = await readGate(root, cli);
   requireFixture(gate.state === 'pending' && gate.attempt === run.attempt && gate.pre === run.pre && gate.post === run.post &&
     gate.checks?.fast === 'passed' && gate.files?.some(file => file.path === artifact), 'The initial gate does not match the passing Pi run.');
-  await createFile(root, marker, `${JSON.stringify({ type: 'dsh-panel-browser-fixture', version: 1, root, head, runId: run.id })}\n`, 0o600);
+  await createFile(root, marker, `${JSON.stringify({ type: 'dsh-panel-browser-fixture', version: 2, root, head, runId: run.id })}\n`, 0o600);
   return { gate, run, history };
 }
 
@@ -236,7 +238,7 @@ async function identity(root, cli) {
   requireFixture(file !== null, 'No browser fixture marker; use prepare on an empty directory.');
   let data;
   try { data = document(await file.readFile('utf8')); } finally { await file.close(); }
-  requireFixture(data?.type === 'dsh-panel-browser-fixture' && data.version === 1 && data.root === root &&
+  requireFixture(data?.type === 'dsh-panel-browser-fixture' && data.version === 2 && data.root === root &&
     hash.test(data.head) && runId.test(data.runId), 'Invalid browser fixture marker.');
   await checkedPath(root, '.git', 'directory');
   await checkedPath(root, '.git/config', 'file');

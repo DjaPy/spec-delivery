@@ -58,13 +58,16 @@ location. Installing `sdd` does not install the skill.
 The **Spec-driven development** (**Разработка по спецификациям**) plugin is installed
 separately from `sdd`. Its source and [documentation](plugins/dsh-panel/README.md)
 (in Russian) are in `plugins/dsh-panel`. A bundle for transfer is available in
-`my-harness`. The tested DSH version is `0.2.2-rc.5`. The plugin needs `sdd` with
-stdio protocol v1 on the `PATH` visible to the DSH process.
+`my-harness`. The tested DSH version is `0.2.2-rc.5`. Install a compatible `sdd`
+with stdio protocol v2 on the `PATH` visible to the DSH Host, or set the panel's
+`executable` to its absolute path. See [Upgrading from the original RC](#upgrading-from-the-original-rc).
 
-Open a session at the root of an OpenSpec Git project. In the right-hand panel, choose
-**New tab → Spec-driven development** (**Новая вкладка → Разработка по спецификациям**).
-To run or accept changes, the OpenSpec root must match the Git root. The panel displays
-saved chains; use the CLI to start or resume them.
+Open a session in the OpenSpec project you want to use. In the right-hand panel,
+choose **New tab → Spec-driven development** (**Новая вкладка → Разработка по спецификациям**).
+The OpenSpec root can be the Git root or a subdirectory. Running a step or accepting
+its result requires a [project scope](#project-scope) confirmed by `sdd` and a session
+policy that permits the required writes. The panel displays saved chains; use the
+CLI to start or resume them.
 
 ## Development
 
@@ -157,22 +160,23 @@ an `id` do not trigger actions.
 The first request, before framing:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2}}
 ```
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `initialize` | `protocol: 1` | `protocol`, `root`, `methods` |
+| `initialize` | `protocol: 2` | `protocol`, `root`, `methods` |
+| `project/context` | `{}` or no parameters | `root`, `gitRoot`, `projectPath`, `scopeId` |
 | `status` / `feature/status` | `[change]` / `[name]` | JSON from the corresponding command |
-| `gate/list` / `gate/show` | `[change]` / `change, step` | Gate JSON (`gates`) |
-| `run/show` | `id` | JSON for the run or chain |
-| `run/list` | `{}` or no parameters | `{schema: 1, runs: [{id, kind, phase, state}]}` ordered by `id`; `kind` is `step` or `chain` |
-| `step/run` | `change, step, agent, [model], [timeout]` | `{run, sddCode}` |
-| `apply` | `change, agent, [model], [timeout]` | `{run, sddCode}` |
-| `gate/comment` | `change, step, attempt, post, file, line, text` | JSON for the updated gate |
-| `gate/accept` | `change, step, attempt, post, [reason]` | JSON for the updated gate |
-| `gate/refine` | `change, step, attempt, post, kind` (`doc`, `code`, or `both`) | JSON for the updated gate |
-| `gate/rollback` | `change, step, attempt, post` | JSON for the updated gate |
+| `gate/list` / `gate/show` | `[change]` / `change, step` | Gate JSON (`gates`) plus `scopeId` |
+| `run/show` | `id` | JSON for the run or chain plus `scopeId` |
+| `run/list` | `{}` or no parameters | `{schema: 1, scopeId, runs: [{id, kind, phase, state}]}` ordered by `id`; `kind` is `step` or `chain` |
+| `step/run` | `scopeId, change, step, agent, [model], [timeout]` | `{scopeId, run, sddCode}` |
+| `apply` | `scopeId, change, agent, [model], [timeout]` | `{scopeId, run, sddCode}` |
+| `gate/comment` | `scopeId, change, step, attempt, post, file, line, text` | JSON for the updated gate plus `scopeId` |
+| `gate/accept` | `scopeId, change, step, attempt, post, [reason]` | JSON for the updated gate plus `scopeId` |
+| `gate/refine` | `scopeId, change, step, attempt, post, kind` (`doc`, `code`, or `both`) | JSON for the updated gate plus `scopeId` |
+| `gate/rollback` | `scopeId, change, step, attempt, post` | JSON for the updated gate plus `scopeId` |
 
 Square brackets mark optional fields. `timeout` is a duration string (for example,
 `30m`); `attempt` and `line` are positive integers. In a launch result, `run` is the
@@ -184,17 +188,20 @@ or `-32602`, respectively. An internal failure or an oversized response yields
 `-32603`. Application error `-32000` carries the CLI code in `error.data.sddCode`.
 If `feature/status` returns a partial overview, `error.data.partial` contains the
 same JSON the CLI would print. `error.data.kind` carries `gate-conflict` (`-32001`),
-`not-initialized` (`-32002`), or `busy` (`-32003`). Clients do not need to parse
-error text.
+`not-initialized` (`-32002`), `busy` (`-32003`), `scope-unavailable` (`-32004`), or
+`scope-conflict` (`-32005`). Clients do not need to parse error text.
 
-The server replies to `initialize` before it scans the project for notifications.
-The client can then read `status`, `feature/status`, `gate/list`, and `run/list`
-without waiting for the first scan. In v1, `initialize` and `status` report the
-OpenSpec root, whereas
-gates are tied to the Git root. `run/list` does not report a root. The panel checks
-that the roots match before reading gates or runs, and before writing. If the roots
-differ, it shows only OpenSpec data. While one run is still in progress, `run/show`
-can read the saved phase; a second launch receives `busy`. Gate actions waiting for
+The server replies to `initialize` before it resolves Git or scans the project for
+notifications. Call `project/context` separately to obtain the absolute OpenSpec
+root, the absolute main Git worktree root, and the path of the project relative to
+its checkout (`.` for the root project). The roots need not match. `scopeId` is
+issued by that connection and never selects a project. Verify it in gate and run
+responses, and send it with each write. If no Git scope is available, `status` and
+`feature/status` can still report OpenSpec data. A changed or lost bound scope
+requires a new connection. An incompatible version fails at `initialize`.
+
+While one run is still in progress, `run/show` can read the saved phase; a second
+launch receives `busy`. Gate actions waiting for
 a lock do not block reads. The connection accepts up to two such actions at a time;
 additional ones receive `busy` without being queued. To change a gate, the client
 passes the `attempt` and `post` values shown to the user. On conflict, it reads the
@@ -209,10 +216,13 @@ reads. Existing gates and runs are not emitted as new transitions in that scan.
 Source failures are logged to stderr on a best-effort basis; later scans retry them.
 When a source is read successfully for the first time after an error, the server
 asks the client to reread rather than reporting its existing records as new.
-Subsequent notifications are `state/changed` with `{initial: false}`, `run/progress` with
-`{id, kind, phase, state}`, and `gate/pending` with `{change, step, attempt, post}`.
-Notifications are prompts to reread state, not a journal. `sdd watch --json` still
-starts with `initial: true`; each event is a line of the form `{schema: 1, method, params}`.
+Subsequent notifications are `state/changed` with `{initial: false}`, `run/progress`
+with `{scopeId, id, kind, phase, state}`, and `gate/pending` with
+`{scopeId, change, step, attempt, post}`. Only the bound project supplies gate and
+run details. Shared Git changes can prompt a refresh without exposing another
+project's records. Notifications are prompts to reread state, not a journal.
+`sdd watch --json` starts with `initial: true`; each event is a line of the form
+`{schema: 1, method, params}`, with no connection token.
 
 ## Features
 
@@ -305,7 +315,7 @@ responsibility of the person working on the change.
 
 `step run` runs a specific section. Fast checks may prompt one additional request to
 the agent to fix problems. The command returns a run ID. The phases and outcome are
-stored in `.sdd/runs/<id>.yaml` in the main tree.
+stored in `runs/<id>.yaml` under the [project state directory](#project-scope).
 
 For Codex, add the following hook to your user `config.toml` and approve it through
 `/hooks`. Before starting Codex, `sdd` checks that the hook is enabled.
@@ -341,7 +351,8 @@ If `agent` is omitted, it is inherited from the command. Review tracks that use 
 same agent inherit the model from `--model`. After receiving three valid reviews,
 SDD appends the results to `review.md`, runs fast checks, and sends the result to
 acceptance (code 16). `sdd run show <id>` points to the separate review record at
-`.sdd/runs/<id>/review.yaml`. If any review fails, the exit code is 18; an interruption
+`runs/<id>/review.yaml` under the [project state directory](#project-scope). If any review
+fails, the exit code is 18; an interruption
 or timeout returns 19.
 
 During `Acceptance fixes`, SDD gives the agent the findings from the accepted report
@@ -374,8 +385,9 @@ sdd check full --json
 
 A check run is tied to the contents of the current worktree, including untracked
 files but excluding ignored files. If the tree changes during the check, the result
-is `invalid`. The latest result is saved to `.sdd/runs/checks/<tree>/<set>.yaml` in
-the main tree. An interrupted run does not replace that record. `--json` emits a
+is `invalid`. The latest result is saved to `runs/checks/<tree>/<set>.yaml` under
+the [project state directory](#project-scope); projects with the same tree do not
+share check results. An interrupted run does not replace that record. `--json` emits a
 document using `checkSchema`. A failed or invalid run returns code 17.
 
 Once tasks are closed, `status` requires a passing `full` check on the current tree.
@@ -445,12 +457,44 @@ of the output format.
 Lint only reads artifacts; it does not modify them or offer automatic fixes. The
 build provides a separate `make lint-specs` target.
 
+## Project scope
+
+Run `sdd` from the project or one of its subdirectories as usual. A repository-root
+`openspec/` needs no additional configuration. In a monorepo, each selected OpenSpec
+root has its own state, identified by its canonical path within Git (`.` at the root).
+The same project opened from the main checkout, a linked checkout, or its managed
+worktree uses the same scope.
+
+State is stored in `.sdd/projects-v2/<key>/` in the main Git worktree. `<key>` is the
+SHA-256 of the project path (Git separators, UTF-8, no trailing newline). This
+state includes gate attempts, comments, runs, checks, locks, and worktrees. Chain
+branches under `sdd-chains-v2/<key>/` are also separate, including on `origin`.
+The state directory ignores itself; do not add it to the project's `.gitignore`.
+A symlink in place of a state directory or a tracked `.sdd/` is rejected.
+
+The project root selects the documents and the executor's working directory, not
+a file filter. Snapshots and decisions still cover the entire Git worktree. A step
+can change a shared library or a sibling project's files under the existing write
+permissions. Those edits are shown in its diff; the sibling's separate state and
+worktree are not changed by the decision.
+
+### Upgrading from the original RC
+
+Finish in-flight attempts with the old CLI and, if used, the compatible old panel
+before upgrading. The new version does not adopt or delete old `.sdd/` records,
+branches, or refs. Reports already committed to a project remain normal Git files.
+Do not start old and new execution for the same change in parallel. Install or
+update the CLI and the panel separately, using versions that both support stdio
+protocol v2. Loading the panel does not upgrade the CLI or widen session permissions.
+See the [panel installation guide](plugins/dsh-panel/README.md).
+
 ## Steps and gates
 
 A step is an agent section in `tasks.md`: use the number `N` for `## N. <name>`,
 `review` for `## Review`, and `fixes` for `## Acceptance fixes`. Work happens in the
-change's worktree `.sdd/wt/<change>` on the `change/<change>` branch, not in the main
-tree. `sdd` creates the branch from `HEAD` at the first step, so change documents must
+change's `wt/<change>` worktree under the [project state directory](#project-scope),
+on branch `sdd-v2/change/<key>/<change>`, not in the main tree. `sdd` creates the
+branch from the main worktree's `HEAD` at the first step, so change documents must
 already be committed. A normal step does not make a commit on the change branch:
 a human commits and merges the result. Snapshots are written to hidden Git refs.
 Chain execution saves its own commits; it is a separate mode.
@@ -460,9 +504,9 @@ Example session (`sdd` output is in Russian):
 ```
 $ sdd step start demo 1
 demo шаг 1  попытка 1
-  worktree: .sdd/wt/demo
+  worktree: .sdd/projects-v2/<key>/wt/demo
 
-… work in .sdd/wt/demo, by a human or any agent …
+… work in the reported worktree, by a human or any agent …
 
 $ sdd step finish demo 1
 demo шаг 1  pending, изменено файлов: 1
@@ -482,7 +526,8 @@ demo шаг 1 — 1. Комментарий в README
 The `diff:` line contains full hashes, so you can copy and run the command as-is.
 
 `step start` takes a pre-snapshot; `step finish` takes a post-snapshot and opens a
-gate. A snapshot is a commit in the hidden ref `refs/sdd/<change>/<step>/<attempt>/{pre,post}`.
+gate. A snapshot is a commit in a hidden ref under
+`refs/sdd-v2/projects/<key>/<change>/<step>/<attempt>/{pre,post}`.
 It includes untracked files without moving the branch or touching the index. A step
 with no changes or only checkbox changes does not get a gate. Gate findings are
 shown to the human but do not block a decision: `section-open` means the step's
@@ -525,7 +570,7 @@ post-snapshot or the pre-snapshot. If something changed after `step finish`, run
 it again takes a new post-snapshot. Committing to the change branch or switching
 branches in the worktree during a step also causes the command to refuse: rollback
 would restore files but not undo the commit. The message suggests
-`git switch change/<change>` followed by `git reset --soft`. Decisions can be retried:
+the scoped branch name for `git switch`, followed by `git reset --soft`. CLI decisions can be retried:
 if the previous call failed before saving the decision, a retry completes it without
 appending a duplicate entry to the report.
 
@@ -537,13 +582,11 @@ Rollback is byte-for-byte exact for files without these attributes. A comment su
 the file from the post-snapshot. `sdd gate list` and `sdd gate show` with `--json` emit
 a document with their own schema (`schema`, `root`, `gates`).
 
-State is stored in `.sdd/` in the main tree. `gates/<change>/<step>/gate.yaml` and
-`comments.yaml` can be read and edited. A corrupt file (for example, an invalid hash or
-an unknown state) is not used, and the command returns code 13. The snapshot hashes in
-`gate.yaml` are copies: `sdd` reads them from `refs/sdd/<change>/<step>/<attempt>/{pre,post}`.
-The directory ignores itself; do not add it to the project's `.gitignore`. A symlink
-in place of `.sdd` or a committed `.sdd/` returns code 15. The commands work from a
-worktree and in monorepos where `openspec/` is in a subdirectory. Git hooks and
+In the project state directory, `gates/<change>/<step>/gate.yaml` and `comments.yaml`
+can be read and edited. A corrupt file (for example, an invalid hash or an unknown
+state) is not used, and the command returns code 13. The snapshot hashes in
+`gate.yaml` are copies: `sdd` reads them from the scoped snapshot refs.
+Git hooks and
 `core.fsmonitor` do not run when invoked by `sdd`, and environment variables such as
 `GIT_DIR` are ignored. `core.excludesFile` and `core.attributesFile` are read from
 your global config, not from the repository's `.git/config`. Git 2.39 or later is

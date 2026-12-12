@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/djapy/spec-delivery/internal/agents"
 	"github.com/djapy/spec-delivery/internal/gate"
@@ -42,8 +41,11 @@ func (s Service) Prepare(ctx context.Context, addr Address, settings Settings) (
 }
 
 func (s Service) Start(ctx context.Context, prepared Prepared, settings Settings) (Record, error) {
+	if prepared.scope != s.ws.Scope() {
+		return Record{}, gate.ErrProjectScope
+	}
 	record := newRecord(prepared, settings)
-	run := session{service: s, record: record, repo: prepared.Repo, key: chainKey(record.Prefix, record.Address)}
+	run := session{service: s, record: record, repo: s.ws.ChainRepository(), key: chainKey(record.Address)}
 	unlock, err := run.lock()
 	if err != nil {
 		return Record{}, err
@@ -57,23 +59,23 @@ func (s Service) Start(ctx context.Context, prepared Prepared, settings Settings
 }
 
 func (s Service) Resume(ctx context.Context, id string) (Record, error) {
-	return s.withSession(ctx, id, func(run *session) error {
+	return s.withSession(id, func(run *session) error {
 		return run.execute(ctx)
 	})
 }
 
 func (s Service) Decide(ctx context.Context, id, change string, rollback bool) (Record, error) {
-	return s.withSession(ctx, id, func(run *session) error {
+	return s.withSession(id, func(run *session) error {
 		return run.decide(ctx, change, rollback)
 	})
 }
 
-func (s Service) withSession(ctx context.Context, id string, action func(*session) error) (Record, error) {
+func (s Service) withSession(id string, action func(*session) error) (Record, error) {
 	record, err := Read(s.ws, id)
 	if err != nil {
 		return Record{}, err
 	}
-	run := session{service: s, record: record, key: chainKey(record.Prefix, record.Address)}
+	run := session{service: s, record: record, repo: s.ws.ChainRepository(), key: chainKey(record.Address)}
 	unlock, err := run.lock()
 	if err != nil {
 		return record, err
@@ -83,14 +85,8 @@ func (s Service) withSession(ctx context.Context, id string, action func(*sessio
 	if err != nil {
 		return Record{}, err
 	}
-	projectDir := filepath.Join(s.Root(), filepath.FromSlash(run.record.Prefix))
-	run.service.ws, err = gate.Open(ctx, projectDir)
-	if err != nil {
-		return run.record, fmt.Errorf("открыть основание цепочки: %w", err)
-	}
-	run.repo, err = vcs.Open(ctx, s.Root())
-	if err != nil {
-		return run.record, fmt.Errorf("открыть Git для продолжения: %w", err)
+	if run.record.Address != record.Address {
+		return Record{}, errors.New("адрес цепочки изменился после блокировки")
 	}
 	err = action(&run)
 	return run.record, err
@@ -104,9 +100,8 @@ type session struct {
 	key     string
 }
 
-func chainKey(prefix string, addr Address) string {
-	data := []byte(prefix + "\x00" + addr.String())
-	digest := sha256.Sum256(data)
+func chainKey(addr Address) string {
+	digest := sha256.Sum256([]byte(addr.String()))
 	return fmt.Sprintf("%x", digest)
 }
 
@@ -236,7 +231,7 @@ func (r *session) verifyOwnership(ctx context.Context) error {
 		return fmt.Errorf("сверить рабочую копию: %w", indexErr)
 	}
 	if r.record.Coordination == Origin {
-		tip, err := r.repo.RemoteChain(ctx, vcs.ChainBranch(r.key))
+		tip, err := r.repo.RemoteChain(ctx, r.repo.ChainBranch(r.key))
 		if err != nil {
 			return fmt.Errorf("сверить общее закрепление: %w", err)
 		}
@@ -248,7 +243,7 @@ func (r *session) verifyOwnership(ctx context.Context) error {
 }
 
 func (r *session) localHead(ctx context.Context) (string, error) {
-	branch := vcs.ChainBranch(r.key)
+	branch := r.repo.ChainBranch(r.key)
 	attached, err := r.wt.Repo.OnBranch(ctx, branch)
 	if err != nil {
 		return "", fmt.Errorf("сверить выбранную ветку: %w", err)

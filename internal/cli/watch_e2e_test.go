@@ -46,7 +46,7 @@ func TestWatchSubprocessJSONLines(t *testing.T) {
 	require.Equal(t, before, watchProjectFiles(t, root))
 
 	sdd.run(t, "step", "start", "demo", "1")
-	worktree := filepath.Join(root, ".sdd", "wt", "demo")
+	worktree := fixtureChangeWorktree(root, "demo")
 	var previous subprocessGate
 	for _, text := range []string{"результат\n", "новая версия результата\n"} {
 		vcstest.Write(t, worktree, map[string]string{"a.txt": text})

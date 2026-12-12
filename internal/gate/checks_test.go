@@ -47,7 +47,7 @@ func TestAcceptRetryAfterFastChanges(t *testing.T) {
 		Checks:    []checks.Result{{Name: "test", Run: "true", State: checks.StatePassed, Exited: true}},
 	}
 	require.NoError(t, f.ws.SaveRun(record))
-	file := filepath.Join(f.main, ".sdd", "gates", "demo", "1", "gate.yaml")
+	file := filepath.Join(f.state, "gates", "demo", "1", "gate.yaml")
 	pending, err := os.ReadFile(file)
 	require.NoError(t, err)
 	_, err = f.ws.Decide(t.Context(), "demo", "1", gate.StateAccepted, "")
