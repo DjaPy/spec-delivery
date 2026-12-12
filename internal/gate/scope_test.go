@@ -106,7 +106,7 @@ func TestScopedStateSeparatesChangesAndLegacy(t *testing.T) {
 	feed, err := gate.Open(t.Context(), filepath.Join(main, "projects", "feed"))
 	require.NoError(t, err)
 	seed := vcstest.Git(t, main, "rev-parse", "HEAD^{tree}")
-	projectBase := vcstest.Git(t, main, "commit-tree", seed, "-p", base, "-m", "База messages")
+	projectBase := vcstest.CommitTree(t, main, seed, "-p", base, "-m", "База messages")
 	vcstest.Git(t, main, "branch", "sdd-v2/change/"+messages.Scope().Key+"/search", projectBase)
 	m, f := startBothScopedChanges(t, messages, feed)
 	require.NotEqual(t, m.Worktree, f.Worktree)
