@@ -148,8 +148,8 @@ func (w Workspace) chainStepCopies(ctx context.Context, repo vcs.Repo, a Attempt
 	return chainStepWithPlan(ctx, repo, a, file, head)
 }
 
-// Запись об остановке могла продвинуть только план цепочки. Подставляем его
-// текущее содержимое в оба снимка перед общей проверкой и откатом.
+// Recording a stop can update the chain plan without changing anything else.
+// Use the current plan in both snapshots before validation and rollback.
 func chainStepWithPlan(ctx context.Context, repo vcs.Repo, a Attempt, file, head string) (Attempt, error) {
 	data, err := repo.ReadRegular(ctx, head, file)
 	if err != nil {

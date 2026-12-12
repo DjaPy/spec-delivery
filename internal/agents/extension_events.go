@@ -17,8 +17,8 @@ type extensionEvents struct {
 	stop     string
 }
 
-// Обработка потока нужна отдельно от хвоста вывода: ошибка модели может попасть
-// за пределы сохраняемых 8 КиБ, даже если программа завершилась с кодом 0.
+// Write inspects the full stream because a model error can fall outside the
+// retained 8 KiB of output even if the agent exits with code 0.
 func (e *extensionEvents) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {

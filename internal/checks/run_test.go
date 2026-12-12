@@ -32,7 +32,8 @@ func check(name, run string) checks.Check {
 	return checks.Check{Name: name, Run: run, Timeout: time.Minute}
 }
 
-// Потомок, запущенный проверкой, пишет свой PID в файл вне рабочей копии.
+// childGone verifies that the process started by the check is gone. The child
+// writes its PID to a file outside the worktree.
 func childGone(t *testing.T, pidFile string) {
 	t.Helper()
 	data, err := os.ReadFile(pidFile)

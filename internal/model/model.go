@@ -24,8 +24,8 @@ var (
 	HumanKinds = []Kind{KindAcceptance, KindQuestions, KindManual}
 )
 
-// Ключи в нижнем регистре: заголовок сравнивается без учёта регистра и целиком,
-// без префиксов, суффиксов и синонимов.
+// LiteralHeadings uses lowercase keys for case-insensitive, whole-heading
+// matches; prefixes, suffixes, and synonyms are not accepted.
 var LiteralHeadings = map[string]Kind{
 	"review":           KindReview,
 	"acceptance fixes": KindFixes,
@@ -60,8 +60,9 @@ const (
 	ReasonChecksFailed  = "checks-failed"
 )
 
-// FullCheck — итог набора checks.full на текущем дереве так, как его видит
-// вердикт: не только результат прогона, но и «не настроен» и «дерева не узнать».
+// FullCheck represents the state of checks.full for the current tree in a
+// readiness verdict. It covers run results, missing configuration, and an
+// unknown tree.
 type FullCheck string
 
 const (
@@ -81,8 +82,8 @@ const (
 	ReadyYes     Readiness = "yes"
 )
 
-// В JSON готовность едет как true/false/null: клиенты читают её как трёхзначную,
-// а не как строку.
+// MarshalJSON encodes readiness as true, false, or null so clients can read
+// it as a three-state value rather than a string.
 func (r Readiness) MarshalJSON() ([]byte, error) {
 	switch r {
 	case ReadyYes:
@@ -163,7 +164,7 @@ func StepID(kind Kind, number int) string {
 	}
 }
 
-// Идентификатор шага используется и как часть пути и ссылки Git.
+// ValidStep checks a step ID, which is used in both paths and Git refs.
 func ValidStep(step string) bool {
 	if step == string(KindReview) || step == string(KindFixes) {
 		return true
@@ -189,8 +190,9 @@ func CountsFor(sections []Section, kinds ...Kind) Counts {
 	return c
 }
 
-// Порядок правил значим: незнакомый раздел проверяется раньше отсутствия impl,
-// иначе change с чужим словарём получил бы no-impl вместо unclassified-open.
+// Ready checks for unrecognized sections with open tasks before checking for
+// an impl section. Otherwise, a change with nonstandard headings would get
+// no-impl instead of unclassified-open.
 func Ready(sections []Section) Verdict {
 	total := 0
 	for _, s := range sections {
@@ -214,9 +216,9 @@ func Ready(sections []Section) Verdict {
 	return Verdict{Ready: ReadyYes}
 }
 
-// WithChecks применяет правила проверок только к вердикту true: change с
-// открытой работой проверками не оценивается. Незнакомый итог — «нет прогона»,
-// а не готовность.
+// WithChecks applies the check rules only to a ready verdict: checks do not
+// determine readiness while work is still open. An unrecognized check outcome
+// is treated as a missing run, not a passing one.
 func WithChecks(v Verdict, full FullCheck) Verdict {
 	if v.Ready != ReadyYes {
 		return v

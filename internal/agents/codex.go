@@ -10,8 +10,8 @@ import (
 	"github.com/djapy/spec-delivery/internal/execgroup"
 )
 
-// Команда остаётся одинаковой между попытками: Codex хранит доверие к её содержимому.
-// Переменные задаёт только запускающий процесс sdd.
+// CodexHookCommand stays the same across attempts because Codex records trust
+// based on the command text. Only the launching sdd process sets the variables.
 const CodexHookCommand = `if [ "${SDD_CODEX_RUN:-}" = 1 ]; then "$SDD_CODEX_BIN" guard --interactive --context "$SDD_CODEX_CONTEXT" --codex-hook || exit 2; fi`
 
 const CodexChainHookCommand = `if [ "${SDD_CODEX_RUN:-}" = 1 ]; then "$SDD_CODEX_BIN" guard "${SDD_CODEX_GUARD:---interactive}" --context "$SDD_CODEX_CONTEXT" --codex-hook || exit 2; fi`
@@ -52,7 +52,7 @@ func (c CodexExecutor) Launch(ctx context.Context, req Request) (Result, error) 
 	if !filepath.IsAbs(c.SDD) || !filepath.IsAbs(req.Dir) || !filepath.IsAbs(req.ContextFile) {
 		return Result{}, fmt.Errorf("неверные пути запуска Codex")
 	}
-	// Настройки новой рабочей копии могут отличаться от настроек основной.
+	// The new worktree may have different settings from the main worktree.
 	if err := ensureCodexMode(ctx, req.Dir, req.Autonomous && !req.Review); err != nil {
 		return Result{}, err
 	}

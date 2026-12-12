@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	ignoreFile  = ".gitignore"
-	ignoreAll   = "*\n"
-	tempPrefix  = ".tmp-"
-	tempRandLen = 8
-	dirPerm     = 0o755
-	filePerm    = 0o644
+	ignoreFile   = ".gitignore"
+	ignoreAll    = "*\n"
+	tempPrefix   = ".tmp-"
+	tempRandLen  = 8
+	stateDirPerm = 0o700
+	dirPerm      = 0o755
+	filePerm     = 0o644
 
 	writeErr     = "записать %s: %w"
 	stateDirErr  = "каталог состояния %s: %w"
@@ -31,11 +32,13 @@ const (
 	corruptErr   = "состояние гейта испорчено: %w"
 )
 
-// .sdd/ игнорирует сам себя: проекту не нужно добавлять его в свой .gitignore,
-// а worktree в .sdd/wt/ не виден основному дереву. Создаётся до любой записи,
-// в том числе до блокировки.
+// ensureState creates .sdd/ before anything is written, including the lock file.
+// The directory has its own .gitignore, so the project need not list it in its
+// .gitignore and the main worktree does not see worktrees in .sdd/wt/. Only the
+// owner can access a newly created state directory, which holds local results
+// and worktrees.
 func (w Workspace) ensureState() error {
-	if err := os.Mkdir(w.state, dirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := os.Mkdir(w.state, stateDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf(stateDirErr, w.state, err)
 	}
 	info, err := os.Lstat(w.state)
@@ -121,9 +124,10 @@ func (w Workspace) readWithPost(ctx context.Context, change, step string, stored
 	return g, nil
 }
 
-// Post из ref берётся, только если попытка отмечает его снятым: ref остаётся от
-// прерванного finish и от прежнего гейта с тем же номером попытки. Post в файле,
-// который расходится с ref, — finish прервался после update-ref, и находки старые.
+// withRefs resolves post only when the attempt records that it was captured:
+// a ref can be left over from an interrupted finish or an earlier gate with
+// the same attempt number. If the saved post differs from the ref, finish
+// stopped after update-ref and the findings are stale.
 func (w Workspace) withRefs(change, step string, a Attempt, refs map[string]string) (resolved Attempt, missing string) {
 	kinds := []string{snapPre, snapIgnored, snapDirs}
 	if a.Post != "" {
@@ -168,7 +172,7 @@ func (w Workspace) saveComments(change, step string, list []Comment) error {
 	return w.writeYAML(file, list)
 }
 
-// Каталоги шагов, которые не могут быть шагом, пропускаются: их создал не sdd.
+// Skip directories with invalid step names: sdd did not create them.
 func (w Workspace) gatesOf(ctx context.Context, change string) ([]Gate, error) {
 	return w.gatesWith(ctx, change, w.read)
 }
@@ -223,8 +227,9 @@ func (w Workspace) entries(dir string) ([]string, error) {
 	return names, nil
 }
 
-// Нет файла — нет состояния: v остаётся как есть. Чтение идёт через корень
-// состояния с потолком размера: ссылка не уведёт за .sdd/, большой файл не съест память.
+// readYAML leaves v unchanged if the file is missing. Reads are rooted in
+// .sdd/ and size-limited so symlinks cannot escape it and large files cannot
+// exhaust memory.
 func (w Workspace) readYAML(file string, v any) error {
 	err := w.readStateYAML(file, v)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -268,17 +273,17 @@ func (w Workspace) writeYAML(file string, v any) error {
 	return writeAtomic(root, file, data)
 }
 
-// Сообщение начинается со слов, а не с пути: fang делает первое слово ошибки
-// заглавным, и путь стал бы «.Sdd/Gates/…».
+// Start the message with text, not a path: fang capitalizes the first word
+// of an error and would turn the path into “.Sdd/Gates/…”.
 func (w Workspace) corrupt(file string, err error) error {
 	shown := filepath.Join(StateDir, file)
 	readErr := project.ReadError{Path: shown, Reason: err.Error(), Err: err}
 	return fmt.Errorf(corruptErr, readErr)
 }
 
-// Временный файл в том же каталоге и rename: читатель видит либо прежнее
-// содержимое, либо новое, но не половину записи. Права задаются при создании,
-// поэтому umask пользователя соблюдается.
+// writeAtomic renames a temporary file in the same directory so readers see
+// either the old contents or the new contents, never a partial write. Setting
+// permissions when the file is created honors the user's umask.
 func writeAtomic(root *os.Root, file string, data []byte) error {
 	dir := filepath.Dir(file)
 	if err := root.MkdirAll(dir, dirPerm); err != nil {

@@ -1,6 +1,6 @@
-// Package serve — диспетчер методов протокола и жизненный цикл соединения
-// поверх пакета wire. Правила остаются в ops/gate: диспетчер только переводит
-// запросы в общие операции и возвращает JSON.
+// Package serve dispatches protocol methods and manages the connection lifecycle
+// on top of wire. The rules live in ops and gate; the dispatcher just maps requests
+// to shared operations and returns JSON.
 package serve
 
 import (
@@ -84,7 +84,7 @@ func jsonResult(fn func(io.Writer) error) (json.RawMessage, *wire.Error) {
 	return json.RawMessage(bytes.TrimSpace(buf.Bytes())), nil
 }
 
-// optionalArg различает пропуск поля и явно переданную пустую строку.
+// optionalArg distinguishes an omitted field from an explicit empty string.
 type optionalArg []string
 
 func (a *optionalArg) UnmarshalJSON(data []byte) error {
@@ -451,7 +451,8 @@ func (s *Server) gateDecide(ctx context.Context, p decisionParams) (any, *wire.E
 	})
 }
 
-// gateErr переводит ошибку гейта: ErrConflict — gate-conflict, прочее — code CLI.
+// gateErr maps ErrConflict to gate-conflict and reports the CLI exit code for
+// other gate errors.
 func gateErr(err error) *wire.Error {
 	if errors.Is(err, gate.ErrConflict) {
 		return &wire.Error{

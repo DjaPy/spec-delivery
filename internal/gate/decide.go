@@ -22,15 +22,16 @@ const (
 	space     = ' '
 )
 
-// ExpectedVersion — версия гейта, которую клиент показал человеку. Нулевое
-// значение не отключает проверку: RPC всегда передаёт попытку и post.
+// ExpectedVersion identifies the version of the gate shown to the user.
+// The zero value does not bypass validation: RPC always supplies the attempt
+// number and post snapshot.
 type ExpectedVersion struct {
 	Attempt int
 	Post    string
 }
 
-// ErrConflict — действие пришло по устаревшей версии гейта: после показа
-// изменились попытка, post-снимок или состояние. Клиент перечитывает гейт.
+// ErrConflict means the attempt, post snapshot, or state changed after the
+// client displayed the gate. The client must reload it.
 var ErrConflict = errors.New("гейт изменился после показа: перечитайте состояние")
 
 var decisions = []State{StateAccepted, StateRolledBack, StateRefined}
@@ -45,8 +46,9 @@ func validDecision(state State, kind Refine) bool {
 	return slices.Contains(refineKinds, kind)
 }
 
-// Без ожидаемой версии сохраняются прежние ошибки CLI; с версией любое
-// расхождение с показанным гейтом — ErrConflict, чтобы клиент перечитал его.
+// Without an expected version, retain the existing CLI errors. With one,
+// return ErrConflict whenever the gate differs from what the client showed,
+// so the client can reload it.
 func matchAttempt(a Attempt, expected *ExpectedVersion) error {
 	if expected == nil {
 		if a.State != StatePending {
@@ -69,8 +71,8 @@ func (w Workspace) beginDecision(ctx context.Context, name, step string, expecte
 	})
 }
 
-// Ждём только освобождения замка: после конкурирующей записи версию надо
-// перечитать под блокировкой, не повторяя само действие.
+// Retry only the lock acquisition, not the action itself. After a concurrent
+// write, the caller must reread the gate version under the lock.
 func (w Workspace) waitDecisionLock(ctx context.Context, name string) (func(), error) {
 	const retryInterval = 20 * time.Millisecond
 	ticker := time.NewTicker(retryInterval)
@@ -91,8 +93,8 @@ func (w Workspace) waitDecisionLock(ctx context.Context, name string) (func(), e
 	}
 }
 
-// Решение принимается только по тому, что показал гейт: если worktree успели
-// поменять после finish, ни отчёт, ни откат не трогают чужую правку.
+// Decide acts on the snapshot shown at the gate. If the worktree changed
+// after finish, neither report writing nor rollback touches those edits.
 func (w Workspace) Decide(ctx context.Context, name, step string, state State, kind Refine) (View, error) {
 	return w.DecideWithReason(ctx, name, step, state, kind, "")
 }
@@ -107,8 +109,8 @@ func (w Workspace) DecideWithReason(
 	return w.decide(ctx, name, step, nil, state, kind, reason)
 }
 
-// DecideExpected применяет решение только к показанной версии гейта: если
-// попытка, post-снимок или состояние успели измениться, возвращается ErrConflict.
+// DecideExpected applies the decision only to the gate version the client
+// displayed. It returns ErrConflict if the attempt, post snapshot, or state changed.
 func (w Workspace) DecideExpected(
 	ctx context.Context,
 	name, step string,
@@ -180,11 +182,11 @@ func (w Workspace) decide(
 	return view, nil
 }
 
-// Файлы меняются раньше, чем сохраняется решение, поэтому каждое решение
-// повторяемо: если прошлый вызов успел поменять файлы и упал на сохранении,
-// повтор видит результат и только сохраняет состояние. Accept оставляет файлы
-// как есть, но только если они совпадают с post (или с post плюс запись этой
-// попытки в отчёте); rollback и refine возвращают worktree к pre.
+// Decisions must be safe to retry because file changes precede the state write.
+// If the files were changed but saving failed, a retry recognizes the result
+// and only saves the state. Accept leaves the worktree as is only if it matches
+// post, with or without this attempt's report entry. Rollback and refine restore
+// the worktree to pre.
 func (w Workspace) settle(ctx context.Context, v View) error {
 	a := v.Attempt
 	repo, err := w.worktreeRepo(ctx, v.Gate.Change)
@@ -240,9 +242,9 @@ func revert(ctx context.Context, repo vcs.Repo, a Attempt) error {
 	return nil
 }
 
-// Попытка в running отменяется возвратом к pre; то, что шаг успел сделать,
-// остаётся в post-снапшоте попытки. Повтор после сбоя берёт уже снятый post, а
-// не снимает новый: иначе post запомнил бы наполовину откаченное дерево.
+// Abort restores a running attempt to pre and preserves its work in the post
+// snapshot. A retry after failure reuses that snapshot rather than capturing
+// a partially restored tree.
 func (w Workspace) Abort(ctx context.Context, name, step string) (View, error) {
 	unlock, err := w.beginStep(ctx, name, step)
 	if err != nil {
@@ -309,9 +311,9 @@ func (w Workspace) abortWork(ctx context.Context, repo vcs.Repo, g *Gate, a Atte
 	return a, nil
 }
 
-// Без отката закрывается только попытка, у которой нет каталога: каталог, о
-// котором git забыл (репозиторий перенесли), хранит работу шага, и она ушла бы
-// в pre следующей попытки мимо гейта.
+// Close an attempt without rollback only if its directory is gone. If Git
+// lost track of the worktree (for example, after the repository was moved),
+// it still contains work that would enter the next pre snapshot without a gate.
 func (w Workspace) abortWithoutWorktree(ctx context.Context, g Gate, a Attempt) (View, error) {
 	wtPath := w.worktreePath(g.Change)
 	_, err := os.Lstat(wtPath)
@@ -338,7 +340,7 @@ func (w Workspace) Comment(ctx context.Context, name, step, file string, line in
 	return w.comment(ctx, name, step, nil, file, line, text)
 }
 
-// CommentExpected добавляет комментарий только к показанной версии гейта.
+// CommentExpected adds a comment only to the gate version the client displayed.
 func (w Workspace) CommentExpected(
 	ctx context.Context,
 	name, step string,
@@ -427,8 +429,8 @@ func checkPlace(ctx context.Context, repo vcs.Repo, post, file string, line int)
 	return nil
 }
 
-// Комментарий после прерванного accept изменил бы запись, которую повтор accept
-// ищет в отчёте, и гейт заперся бы.
+// Adding a comment after an interrupted accept would change the entry that
+// the retry looks for in the report, leaving the gate stuck.
 func (w Workspace) acceptStarted(ctx context.Context, repo vcs.Repo, g Gate) (bool, error) {
 	a, _ := g.Current()
 	diverged, err := repo.Diverged(ctx, a.Post)
@@ -452,7 +454,8 @@ func (w Workspace) Show(ctx context.Context, name, step string) (View, error) {
 	return w.showWith(ctx, name, step, w.read)
 }
 
-// ShowStored показывает записанный post, не опережая замену YAML при finish.
+// ShowStored reports the post snapshot saved in YAML, not the newer ref that
+// finish may already have updated.
 func (w Workspace) ShowStored(ctx context.Context, name, step string) (View, error) {
 	return w.showWith(ctx, name, step, w.readStored)
 }
@@ -566,8 +569,8 @@ func lineCount(data []byte) int {
 	return n
 }
 
-// Одна строка без управляющих символов: перевод строки в тексте сделал бы из
-// записи в report.md новую строку markdown, вплоть до чекбокса.
+// oneLine replaces control characters with spaces. A newline in a report.md
+// entry could start a new Markdown line, even a checkbox.
 func oneLine(text string) string {
 	clean := strings.Map(func(r rune) rune {
 		if invisible(r) {

@@ -30,7 +30,7 @@ func Run(ctx context.Context, jobs [3]Job, validate Evidence) ([3]Outcome, error
 	work, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
 
-	// Сначала ставим задания в очередь, затем закрываем её и ждём завершения всех задач.
+	// Queue the jobs before closing the queue, then wait for all jobs to finish.
 	poolContext, stopPool := context.WithCancel(context.WithoutCancel(ctx))
 	pool := workerpool.New(len(jobs), workerpool.WithDrainOnStop())
 	stopped := make(chan error, 1)

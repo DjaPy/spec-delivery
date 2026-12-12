@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { SddConnection } from '../transport.js'
 
-// Имитируем уже созданный handle, не запуская процесс.
+// Simulate an existing handle without starting a process.
 function fixture(t, write) {
   const requests = []
   const stdin = new Writable({

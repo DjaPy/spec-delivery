@@ -164,8 +164,8 @@ func (w Workspace) latestExecution(include func(RunRecord) bool) (RunRecord, err
 	return newest, nil
 }
 
-// RunHeader — краткая сводка сохранённого прогона: вид, этап и исход. Нужна
-// наблюдателю и run/list, которым не требуется полная запись.
+// RunHeader summarizes a saved run's kind, phase, and outcome for the observer
+// and run/list, which do not need the full record.
 type RunHeader struct {
 	ID    string
 	Kind  string // "step" | "chain"
@@ -173,7 +173,7 @@ type RunHeader struct {
 	State string
 }
 
-// ListRuns перечисляет сохранённые прогоны шагов и цепочек, отсортированные по id.
+// ListRuns lists saved step and chain runs in ID order.
 func (w Workspace) ListRuns() ([]RunHeader, error) {
 	if err := w.checkDirs(runsDir); err != nil {
 		return nil, err
@@ -258,7 +258,8 @@ func validateRunProgress(run RunRecord) error {
 	return validateRunReferences(run)
 }
 
-// Ссылки нужны и для чтения старых записей, и для сохранения очередного этапа.
+// Validate references both when reading existing records and when saving the
+// next phase.
 func validateRunReferences(run RunRecord) error {
 	switch {
 	case run.Pre != "" && !vcs.ValidHash(run.Pre), run.Post != "" && !vcs.ValidHash(run.Post):
@@ -274,7 +275,7 @@ func validateRunReferences(run RunRecord) error {
 	return nil
 }
 
-// ExecutionRuntime создаёт каталог материалов рядом с записью запуска.
+// ExecutionRuntime creates a directory for run artifacts alongside the run record.
 func (w Workspace) ExecutionRuntime(id string, assignment []byte) (string, error) {
 	if !executionID.MatchString(id) {
 		return "", errors.New("неверный идентификатор выполнения")

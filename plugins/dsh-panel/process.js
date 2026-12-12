@@ -20,7 +20,7 @@ export function sessionTarget(ctx, session) {
   if (!['read-only', 'workspace-write', 'danger-full-access'].includes(policy.mode)) {
     throw new PanelError('policy-unavailable', 'Неизвестная политика доступа сессии.');
   }
-  // Снимок политики процесса не меняется. Другая политика требует другого процесса.
+  // The process keeps its policy snapshot. A policy change requires a new process.
   const key = JSON.stringify([session.id, cwd, policy.mode, policy.workspaceRoot]);
   return { sessionId: session.id, cwd, policy, key };
 }
@@ -50,7 +50,7 @@ export async function spawnSdd(ctx, executable, target, signal) {
 }
 
 export async function stopSdd(handle) {
-  // EOF сохраняет прерванную запись; сигнал — запасной путь, если выход не подтверждён.
+  // EOF lets sdd save the interrupted run record; send a signal only if exit is unconfirmed.
   handle.stdin?.end();
   if (await waitForExit(handle, graceMs).catch(() => false)) return;
   handle.terminate();

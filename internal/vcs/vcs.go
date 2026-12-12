@@ -93,9 +93,9 @@ const (
 	flagZ              = "-z"
 )
 
-// Внутренние вызовы git не запускают хуки и fsmonitor: их может записать агент
-// в worktree (например, при относительном core.hooksPath), а выполнились бы они
-// у человека, который принимает решение по гейту.
+// Disable hooks and fsmonitor for internal Git commands. An agent could write
+// them into the worktree (for example, with a relative core.hooksPath), and they
+// would run on the machine of the person making the gate decision.
 var safeConfig = []string{
 	flagConfig, "core.quotepath=off",
 	flagConfig, "core.hooksPath=" + os.DevNull,
@@ -109,9 +109,9 @@ var userFiles = []struct{ key, file string }{
 
 var userScopes = []string{flagGlobal, flagSystem}
 
-// Переменные, которыми git выбирает репозиторий, индекс и конфигурацию
-// (git rev-parse --local-env-vars): унаследованные из хука или IDE, они увели бы
-// снапшот на чужое дерево.
+// Git uses these variables to select the repository, index, and configuration
+// (git rev-parse --local-env-vars). If inherited from a hook or IDE, they could
+// cause a snapshot to capture the wrong tree.
 var repoEnv = []string{
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 	"GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
@@ -119,7 +119,7 @@ var repoEnv = []string{
 	"GIT_SHALLOW_FILE", "GIT_COMMON_DIR", "GIT_INTERNAL_SUPER_PREFIX",
 }
 
-// Путь — имя файла, а не pathspec: «:(top)a.go» не должен стать магией.
+// Treat paths as filenames, not pathspecs: :(top)a.go must not trigger pathspec magic.
 var literalPaths = []string{envLiteral}
 
 const (
@@ -238,7 +238,7 @@ func (r Repo) userConfig(ctx context.Context) ([]string, error) {
 	return args, nil
 }
 
-// Код 1 без stderr — ключ не задан в этой области.
+// Exit code 1 with no stderr means the key is not set in that scope.
 func (r Repo) userValue(ctx context.Context, key string) (string, error) {
 	for _, scope := range userScopes {
 		out, err := r.output(ctx, nil, CmdConfig, scope, flagIncludes, flagGet, key)
@@ -275,8 +275,8 @@ func (r Repo) At(dir string) Repo {
 	return r
 }
 
-// Корень основного дерева — первая запись списка worktree: --git-common-dir
-// указывает на каталог .git, который не обязан лежать внутри дерева.
+// MainTree returns the first entry in the worktree list. --git-common-dir
+// points to the .git directory, which need not be inside the main worktree.
 func (r Repo) MainTree(ctx context.Context) (string, error) {
 	trees, err := r.worktrees(ctx)
 	if err != nil {
@@ -342,8 +342,8 @@ func BranchRef(change string) string {
 	return branchRefs + branch
 }
 
-// Хеш из файла состояния уходит в git аргументом: принимается только хеш, иначе
-// строка вида --output=<файл> стала бы опцией.
+// ValidHash accepts only a hash because the value from the state file is passed
+// to Git as an argument. An option such as --output=<file> must be rejected.
 func ValidHash(hash string) bool {
 	if !slices.Contains(hashLengths, len(hash)) {
 		return false
@@ -387,7 +387,7 @@ func (r Repo) ReadBlob(ctx context.Context, rev, file string) ([]byte, error) {
 	return r.output(ctx, nil, cmdCatFile, flagEndOfOptions, objBlob, object)
 }
 
-// ReadRegular отличает обычный файл из сохранённого дерева от ссылки и каталога.
+// ReadRegular reads a regular file from a saved tree, rejecting symlinks and directories.
 func (r Repo) ReadRegular(ctx context.Context, tree, file string) ([]byte, error) {
 	out, err := r.output(ctx, literalPaths, cmdLsTree, flagObjectMode, flagEndOfOptions, tree, flagPathspecs, file)
 	if err != nil {
@@ -410,7 +410,7 @@ func (r Repo) output(ctx context.Context, env []string, args ...string) ([]byte,
 
 func (r Repo) outputIn(ctx context.Context, env []string, stdin []byte, args ...string) ([]byte, error) {
 	full := slices.Concat(safeConfig, r.config, args)
-	cmd := exec.CommandContext(ctx, r.bin, full...) //nolint:gosec // бинарь из LookPath, ревизии проверены
+	cmd := exec.CommandContext(ctx, r.bin, full...) //nolint:gosec // LookPath binary; revisions validated
 	cmd.Dir = r.dir
 	cmd.Env = slices.Concat(cleanEnv(), []string{envLocale, envNoPrompt}, r.env, env)
 	cmd.Stdin = bytes.NewReader(stdin)

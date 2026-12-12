@@ -1,5 +1,5 @@
-// Package wire — JSON-RPC 2.0 по stdio с фреймингом Content-Length (по образцу
-// LSP). Только транспорт и разбор конверта; диспетчер методов живёт в serve.
+// Package wire implements JSON-RPC 2.0 over stdio using LSP-style Content-Length
+// framing. It handles only transport and envelope parsing; serve dispatches methods.
 package wire
 
 import (
@@ -14,17 +14,17 @@ import (
 )
 
 const (
-	// ProtocolVersion — версия протокола, которую клиент согласует в initialize.
+	// ProtocolVersion is the version the client negotiates in initialize.
 	ProtocolVersion = 1
 	jsonrpcVersion  = "2.0"
 
-	maxHeaderBytes = 4 << 10 // 4 КиБ
-	maxBodyBytes   = 8 << 20 // 8 МиБ
-	// Оставляем место для конверта компактной ошибки при слишком большом ответе.
+	maxHeaderBytes = 4 << 10 // 4 KiB
+	maxBodyBytes   = 8 << 20 // 8 MiB
+	// Leave room for a compact error envelope if the response is too large.
 	maxIDBytes = maxBodyBytes - 256
 )
 
-// Коды ошибок: стандартные JSON-RPC и прикладные коды протокола версии 1.
+// Standard JSON-RPC error codes and application-specific codes for protocol version 1.
 const (
 	CodeParseError     = -32700
 	CodeInvalidRequest = -32600
@@ -38,8 +38,8 @@ const (
 	CodeBusy            = -32003
 )
 
-// Error — ошибка JSON-RPC. Текст — для человека; решение клиент принимает по
-// полю code, а для прикладных ошибок — ещё и по data.
+// Error represents a JSON-RPC error. The message is for humans; clients use
+// code and, for application errors, data to decide how to respond.
 type Error struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -48,15 +48,16 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Request — разобранный запрос. ID равен nil только когда поля id нет вовсе
-// (уведомление); именованные параметры проверяет обработчик метода.
+// Request holds a parsed request. ID is nil only when the id field is absent
+// (a notification). The method handler validates named parameters.
 type Request struct {
 	ID     json.RawMessage
 	Method string
 	Params json.RawMessage
 }
 
-// IsNotification — запрос без id; сервер его не исполняет и не отвечает.
+// IsNotification reports whether the request has no id. The server neither
+// executes nor replies to such requests.
 func (r Request) IsNotification() bool { return r.ID == nil }
 
 type Result struct {
@@ -111,9 +112,9 @@ func parseError() *Error {
 	return &Error{Code: CodeParseError, Message: "неверный JSON в UTF-8"}
 }
 
-// Decode разбирает один полный JSON-запрос. Батч, не-объект, нулевой id и
-// неверный конверт возвращают CodeInvalidRequest; синтаксическая ошибка JSON —
-// CodeParseError. Сырой id сохраняется для точного ответа.
+// Decode parses a single complete JSON request. Batches, non-object values,
+// null IDs, and invalid envelopes return CodeInvalidRequest. Invalid JSON
+// syntax returns CodeParseError. The raw ID is preserved so it can be echoed exactly.
 func Decode(data []byte) (Request, *Error) {
 	if !utf8.Valid(data) || !json.Valid(data) {
 		return Request{}, parseError()
@@ -146,8 +147,9 @@ func Decode(data []byte) (Request, *Error) {
 	return req, nil
 }
 
-// decodeID: отсутствие поля — nil (уведомление); явный null — ошибка, потому что
-// версия 1 принимает только строковые и числовые id. Числа не переводятся в float.
+// decodeID returns nil for a missing field (a notification) but rejects an
+// explicit null because version 1 accepts only string and numeric IDs.
+// Numeric IDs are not converted to floating-point values.
 func decodeID(raw json.RawMessage) (json.RawMessage, *Error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -188,8 +190,8 @@ func decodeMethod(raw json.RawMessage) (string, *Error) {
 	return method, nil
 }
 
-// DecodeParams разбирает именованные параметры в dst. Пропуск параметров равен
-// пустому объекту; принимается только объект, неизвестные поля отклоняются.
+// DecodeParams decodes named parameters into dst. It treats omitted parameters
+// as an empty object, accepts only objects, and rejects unknown fields.
 func DecodeParams(raw json.RawMessage, dst any) *Error {
 	params := raw
 	if len(bytes.TrimSpace(params)) == 0 {
@@ -215,8 +217,8 @@ func DecodeParams(raw json.RawMessage, dst any) *Error {
 	return nil
 }
 
-// Write сериализует и обрамляет одно сообщение. Допустимы Result, Failure и
-// Notification; nil-id в ответе сериализуется как null.
+// Write encodes and frames a single message of type Result, Failure, or
+// Notification. A nil response ID is encoded as null.
 func Write(w io.Writer, msg any) error {
 	var doc any
 	switch m := msg.(type) {
@@ -258,16 +260,16 @@ func writeFrame(w io.Writer, body []byte) error {
 	return nil
 }
 
-// Ошибки рамки: разборщик соединения отличает штатный EOF между кадрами от
-// усечённого или превышающего предел кадра.
+// Framing errors let the connection distinguish a clean EOF between frames
+// from a truncated or oversized frame.
 var (
 	ErrHeaderTooLarge = errors.New("заголовок кадра превышает предел")
 	ErrBadHeader      = errors.New("заголовок Content-Length неверен")
 	ErrBodyTooLarge   = errors.New("тело кадра превышает предел")
 )
 
-// Reader читает кадры из потока. Read возвращает io.EOF только на чистом конце
-// потока между кадрами; усечённый кадр — io.ErrUnexpectedEOF.
+// Reader reads frames from a stream. Read returns io.EOF only at a clean end
+// of stream between frames; a truncated frame yields io.ErrUnexpectedEOF.
 type Reader struct {
 	r *bufio.Reader
 }

@@ -67,8 +67,9 @@ func TestCompetingExpectedAccepts(t *testing.T) {
 	_, err = second.Comment(t.Context(), "demo", "1", file, 1, "комментарий CLI")
 	require.ErrorIs(t, err, ErrBusy)
 
-	// Первая приёмка всё ещё держит замок. Адресованный комментарий ждёт
-	// его и прерывается по контексту, а вторая приёмка не должна вернуть busy.
+	// The first acceptance still holds the lock. The comment tied to a gate
+	// version waits until its context expires; the second acceptance must not
+	// return ErrBusy.
 	ctx, cancel := context.WithTimeout(t.Context(), overlap)
 	defer cancel()
 	_, err = second.CommentExpected(ctx, "demo", "1", expected, file, 1, "отменённый комментарий")

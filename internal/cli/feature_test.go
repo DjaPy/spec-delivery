@@ -308,7 +308,7 @@ func TestFeatureStatusFromRegistryToArchive(t *testing.T) {
 	assert.Contains(t, human, "принято шагов — 1")
 }
 
-// Сверяется и .sdd/: Git не показывает её новые и изменённые файлы.
+// unchangedFeatureStatus checks .sdd/ too: git status misses new and modified files there.
 func unchangedFeatureStatus(t *testing.T, root string) []featureStatusView {
 	t.Helper()
 	before := featureFiles(t, root)

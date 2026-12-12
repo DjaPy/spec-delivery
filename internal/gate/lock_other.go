@@ -2,8 +2,8 @@
 
 package gate
 
-// Без flock (Solaris) шаги и решения не запускаются, но остальные команды
-// бинаря собираются и работают.
+// Without flock (on Solaris), step and gate decision commands are unsupported,
+// but the binary still builds and the other commands work.
 func (w Workspace) lock(string) (func(), error) {
 	return nil, ErrUnsupported
 }

@@ -231,7 +231,7 @@ func TestHumanOutputSeparatesAgentAndHumanWork(t *testing.T) {
 	assert.Contains(t, stdout, "работа агента:  закрыта (3)")
 	assert.Contains(t, stdout, "работа человека: открыто 1 из 1")
 	assert.NotContains(t, stdout, "3/4")
-	assert.NotContains(t, stdout, "\x1b[") // стили сняты, вывод не в терминал
+	assert.NotContains(t, stdout, "\x1b[") // No styling when stdout is not a terminal.
 }
 
 func TestStatusJSON(t *testing.T) {

@@ -31,9 +31,9 @@ type worktreeEntry struct {
 	branch string
 }
 
-// Ветка change'а создаётся от HEAD основного дерева один раз; дальше worktree
-// строится на ней, чтобы работа прошлых шагов не терялась. required — файл,
-// без которого в коммите-основе change'а нет.
+// ChangeWorktree creates the change branch from the main worktree's HEAD once,
+// then uses it for subsequent worktrees so work from earlier steps is preserved.
+// The base commit must contain the required file for the change to be considered present.
 func (r Repo) ChangeWorktree(ctx context.Context, change, dir, required string) (Worktree, error) {
 	if err := r.CheckRefName(ctx, change); err != nil {
 		return Worktree{}, err
@@ -97,7 +97,7 @@ func (r Repo) ChangeBase(ctx context.Context, change string) (string, error) {
 	return headRev, nil
 }
 
-// ChangeBaseTree фиксирует дерево, которое получит новая рабочая копия.
+// ChangeBaseTree resolves the tree a new worktree will start from.
 func (r Repo) ChangeBaseTree(ctx context.Context, change string) (string, error) {
 	base, err := r.ChangeBase(ctx, change)
 	if err != nil {
@@ -110,9 +110,10 @@ func (r Repo) ChangeBaseTree(ctx context.Context, change string) (string, error)
 	return tree, nil
 }
 
-// Репозиторий worktree с явными GIT_DIR и GIT_WORK_TREE. Файл .git в worktree
-// может переписать агент: тогда git взял бы его конфиг, фильтры и исключения.
-// Служебный каталог ищется в основном репозитории по его файлу gitdir.
+// Worktree returns a Repo with explicit GIT_DIR and GIT_WORK_TREE values.
+// An agent could rewrite the worktree's .git file and redirect Git to other
+// configuration, filters, and ignore rules. Instead, look up the administrative
+// directory in the main repository using its gitdir file.
 func (r Repo) Worktree(ctx context.Context, dir string) (Repo, error) {
 	out, err := r.output(ctx, nil, CmdRevParse, flagPathAbsolute, flagCommonDir)
 	if err != nil {
@@ -205,7 +206,7 @@ func reuse(wt Worktree) (Worktree, error) {
 	return wt, nil
 }
 
-// С --quiet отсутствие ссылки — код 1 без вывода; остальное — настоящий сбой.
+// With --quiet, a missing ref yields exit code 1 with no output. Other failures are propagated.
 func (r Repo) refExists(ctx context.Context, rev string) (bool, error) {
 	_, err := r.output(ctx, nil, CmdRevParse, flagVerify, flagQuiet, flagEndOfOptions, rev)
 	gitErr, ok := errors.AsType[Error](err)

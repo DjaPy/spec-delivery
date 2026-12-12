@@ -19,7 +19,7 @@ type changeTree struct {
 	dir  string
 }
 
-// Worktree change'а demo поверх репозитория из files
+// newChangeTree creates a worktree for the demo change in a repository initialized from files.
 func newChangeTree(t *testing.T, files map[string]string) changeTree {
 	t.Helper()
 	tasks := "openspec/changes/demo/tasks.md"

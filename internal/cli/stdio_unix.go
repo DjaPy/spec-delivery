@@ -11,9 +11,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Унаследованные stdin/stdout обычно блокирующие. Дубликат с O_NONBLOCK
-// позволяет Go прервать ожидающий I/O при закрытии, а EPIPE на нём не убивает
-// процесс SIGPIPE: сервис успевает сохранить прерванный прогон.
+// ownedStdio duplicates the normally blocking stdin or stdout with O_NONBLOCK
+// so Go can cancel pending I/O on close. EPIPE on the duplicate won't kill the
+// process with SIGPIPE, giving the service time to save the interrupted run.
 func ownedStdio(file *os.File) (stdioFile, error) {
 	raw, err := file.SyscallConn()
 	if err != nil {

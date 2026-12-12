@@ -110,7 +110,7 @@ export function createPanel(ctx, executable) {
     if (target.policy.mode === 'read-only') {
       throw new PanelError('read-only', 'Режим сессии запрещает запуск и решения гейта.');
     }
-    // У Host остаётся lease до фактического ответа, даже после закрытия вкладки.
+    // The Host holds the lease until the request settles, even if the tab closes.
     const lease = retain(entry);
     const pending = entry.mutate(method, params, signal).finally(lease.release);
     return abortable(pending, signal);
@@ -206,7 +206,7 @@ function createEntry(ctx, executable, session, target, forget) {
       throw error;
     }
   });
-  // Lease может закрыться прежде, чем потребитель начнёт ждать handshake.
+  // The lease can end before the caller starts waiting for the handshake.
   initialized.catch(() => {});
 
   function close(reason = failure ?? new PanelError('disconnected', 'Подключение к SDD закрыто.')) {
@@ -275,7 +275,7 @@ function createEntry(ctx, executable, session, target, forget) {
         requireDocumentRoot(method === 'step/run' || method === 'apply' ? result?.run : result, root);
         return result;
       } catch (error) {
-        // Общая ошибка v1 может возникнуть после записи, например при построении ответа.
+        // A generic v1 error can occur after a write, for example while building the response.
         if (typeof error?.code === 'number' && ![-32000, -32603].includes(error.code)) throw error;
         if (error?.code === 'SDD_BUSY') throw new PanelError('busy', 'Много ожидающих запросов SDD.', { cause: error });
         throw new PanelError('outcome-unknown', 'Не удалось подтвердить результат. Перечитайте состояние; не повторяйте действие автоматически.', { cause: error });

@@ -54,8 +54,8 @@ func (r *session) transitionTree(
 		return tree, nil
 	}
 
-	// При остановке или приёмке раннего звена в копии может быть сохранённая
-	// работа незавершённого звена. Вычисляем дерево после правки только плана.
+	// Stopping the run or accepting an earlier link can leave saved work from
+	// an unfinished link in the worktree. Compute the tree with only the plan updated.
 	snapshot, err := r.repo.NewCommit(ctx, r.record.Head, r.record.Tree, "sdd: сохранённые файлы цепочки")
 	if err != nil {
 		return "", fmt.Errorf("сохранить текущее дерево: %w", err)

@@ -54,7 +54,7 @@ func launchEnv(review bool) []string {
 
 type Result = execgroup.Result
 
-// ReviewPreflight проверяет подключение в условиях отдельного каталога со снимком.
+// ReviewPreflight checks whether the agent is ready to run in a separate snapshot directory.
 type ReviewPreflight interface {
 	PreflightReview(context.Context) error
 }

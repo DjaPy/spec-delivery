@@ -2,13 +2,13 @@
 function normalize(name, input) {
   switch (name) {
     case "bash":
-      // У этого инструмента каталог и окружение задаются отдельно от команды.
+      // This tool sets the working directory and environment separately from the command.
       if (typeof input.command === "string" && (input.cwd === undefined || input.cwd === ".") &&
           input.env === undefined && !input.async && !input.pty)
         return ["shell", { command: input.command }];
       break;
     case "write":
-      // Ссылки на устройства, архивы и адреса удалённых файлов требуют другого разбора.
+      // Device paths, archive references, and remote file addresses need separate parsing.
       if (typeof input.path === "string" && /^[\p{L}\p{N} ._/-]+$/u.test(input.path) &&
           typeof input.content === "string")
         return ["write", { path: input.path, content: input.content }];

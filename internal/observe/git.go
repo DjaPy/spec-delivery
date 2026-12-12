@@ -22,8 +22,8 @@ func gitFingerprint(ctx context.Context, repo vcs.Repo) (string, error) {
 		return "", nil
 	}
 	h := sha256.New()
-	// Внутренние refs/sdd — не сохранённое состояние гейта; finish может
-	// заменить их до коммита записи. Локальные ветки и tracking refs полезны.
+	// Internal refs/sdd are not part of the saved gate state: finish can update
+	// them before committing the record. Track only local branches and tracking refs.
 	for _, prefix := range []string{"refs/heads/", "refs/remotes/"} {
 		refs, err := repo.Refs(ctx, prefix)
 		if err != nil {

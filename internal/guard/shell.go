@@ -27,7 +27,7 @@ func checkShell(c Context, cwd, command string) Result {
 		part, next := checkStmt(c, cwd, stmt)
 		result = combine(result, part)
 		if next != cwd {
-			// После точки с запятой выполнение продолжается и при неудаче cd.
+			// Execution continues after a semicolon even if cd fails.
 			result = combine(result, unknown)
 			cwd = next
 		}

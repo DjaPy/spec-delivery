@@ -102,7 +102,7 @@ func child(s Scenario) error {
 	if err != nil {
 		return fmt.Errorf("найти проверочную программу: %w", err)
 	}
-	//nolint:gosec // запускается эта же проверочная программа
+	//nolint:gosec // The child runs the same test executable.
 	cmd := exec.Command(self, "--child-ms", strconv.Itoa(s.ChildMS))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {

@@ -23,7 +23,7 @@ func testPrintLaunch(t *testing.T, id ID, version string, executor func(string) 
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, string(id))
-	// Подмена программы проверяет границы передачи аргументов и задания без модели.
+	// The stub checks argument boundaries and prompt delivery without calling a model.
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = --version ]; then printf '%s\\n' '" + version + "'; exit; fi\n" +
 		"/bin/pwd -P\nprintf '%s\\n' \"$@\"\n/bin/cat\n"
@@ -78,7 +78,7 @@ func testExtension(t *testing.T, id ID, source *template.Template, check string)
 	req := Request{RuntimeDir: dir, ContextFile: filepath.Join(dir, "context.json")}
 	extension, err := writeExtension(id, tool, req, source)
 	require.NoError(t, err)
-	// Содержимое расширения использует только синтаксис JavaScript.
+	// The extension uses only JavaScript syntax.
 	module := extension + ".mjs"
 	require.NoError(t, os.Rename(extension, module))
 	const setup = `let call;

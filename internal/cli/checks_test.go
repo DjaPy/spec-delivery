@@ -55,7 +55,7 @@ func statusOf(t *testing.T, root string) readiness {
 	return doc.Changes[0]
 }
 
-// Проект с закоммиченным change'ем demo; с config — и с sdd.yaml, где настроен full.
+// checkedProject commits the demo change and, if config is true, configures full checks in sdd.yaml.
 func checkedProject(t *testing.T, tasks string, config bool) string {
 	t.Helper()
 	files := map[string]string{
@@ -69,8 +69,8 @@ func checkedProject(t *testing.T, tasks string, config bool) string {
 	return vcstest.Init(t, files)
 }
 
-// Запись прогона full для текущего дерева рабочей копии root; у invalid дерево
-// «после» отличается от текущего.
+// saveFull saves a full check run for the current tree at root. For an invalid
+// run, the post-run tree differs from the current tree.
 func saveFull(t *testing.T, root string, state checks.State) {
 	t.Helper()
 	repo, err := vcs.Open(t.Context(), root)

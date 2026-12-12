@@ -107,8 +107,8 @@ func TestWatchSubprocessText(t *testing.T) {
 	watch.wait(t, CodeOK)
 }
 
-// Git status не показывает изменение внутренних записей .sdd; сравниваем
-// состав дерева и байты файлов, включая записи, снимки и ссылки Git.
+// watchProjectFiles captures the tree and file contents, including records,
+// snapshots, and Git refs, because git status misses changes inside .sdd.
 func watchProjectFiles(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := make(map[string]string)

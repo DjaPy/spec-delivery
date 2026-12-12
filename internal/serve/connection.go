@@ -34,8 +34,8 @@ type Server struct {
 	ready     bool
 }
 
-// New создаёт одно соединение. Закрываемые потоки принадлежат серверу:
-// их Close должен прерывать ожидающее чтение или запись.
+// New creates a server for a single connection. The server owns any closable
+// streams, and their Close methods must interrupt pending reads or writes.
 func New(root string, stdin io.Reader, stdout io.Writer, logger *slog.Logger) *Server {
 	return &Server{
 		root: root, stdin: stdin, stdout: stdout, logger: logger, observer: observe.New(root),
@@ -43,7 +43,8 @@ func New(root string, stdin io.Reader, stdout io.Writer, logger *slog.Logger) *S
 	}
 }
 
-// SetShutdown сообщает entrypoint о чистом EOF после сохранения прерванного прогона.
+// SetShutdown registers a callback to notify the entrypoint of a clean EOF
+// after any interrupted run has been saved.
 func (s *Server) SetShutdown(fn func()) { s.shutdown = fn }
 
 func (s *Server) Start(parent context.Context) error {
@@ -187,8 +188,8 @@ func (s *Server) startAction(
 		}
 		return s.reply(ctx, req, nil, rpcErr)
 	}
-	// Ожидание change-lock не занимает цикл чтения: EOF отменяет как ожидание,
-	// так и запуск, а при остановке сервер дожидается сохранения результата.
+	// Wait for the change-lock outside the read loop so EOF can cancel the wait
+	// or an active run. On shutdown, the server waits for the result to be saved.
 	s.workers.Go(func() {
 		result, rpcErr := action(ctx)
 		s.writeMu.Lock()
@@ -223,7 +224,8 @@ func (s *Server) write(ctx context.Context, msg any) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	// Не блокируем чтение закрытия stdin бесконечно, если клиент перестал читать.
+	// If the client stops reading, don't let a blocked write prevent the read
+	// loop from detecting EOF on stdin indefinitely.
 	if out, ok := s.stdout.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		err := out.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if err != nil && !errors.Is(err, os.ErrNoDeadline) {

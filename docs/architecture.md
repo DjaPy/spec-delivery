@@ -128,5 +128,5 @@ whose root matches the Git root.
   confirmed acceptance for both [serve-protocol](../openspec/changes/archive/2026-12-11-serve-protocol/tasks.md#acceptance)
   and [dsh-panel](../openspec/changes/archive/2026-12-11-dsh-panel/tasks.md#acceptance).
 - `sdd init` and automatic installation of skills and adapters remain part of the
-  [installation milestone](design.md#9-вехи-openspec-changes). Packaging a prerelease
+  [installation milestone](design.md#9-openspec-change-milestones). Packaging a prerelease
   manually does not complete that milestone.

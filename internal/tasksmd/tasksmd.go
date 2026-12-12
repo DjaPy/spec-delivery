@@ -22,15 +22,16 @@ const (
 	reviewRepeat = "re-run review on fixes"
 )
 
-// Текст с открытыми чекбоксами: две версии, различающиеся только отметками,
-// после этого совпадают. Чекбокс узнаётся тем же разбором, что в Parse: в блоке
-// кода и комментарии отметка остаётся как есть — это текст, а не задача.
+// ClearMarks unchecks tasks so versions that differ only in checkbox marks
+// compare equal. It recognizes checkboxes the same way Parse does, leaving
+// marks in code blocks and comments alone because they are not tasks.
 func ClearMarks(data []byte) []byte {
 	cleared := ClearSectionMarks(data, "")
 	return cleared
 }
 
-// Пустой идентификатор снимает отметки во всём документе для проверки снимков.
+// ClearSectionMarks clears checkbox marks in the given step. An empty step ID
+// clears marks throughout the document for snapshot verification.
 func ClearSectionMarks(data []byte, step string) []byte {
 	var (
 		out     bytes.Buffer
@@ -63,7 +64,7 @@ func ClearSectionMarks(data []byte, step string) []byte {
 	return out.Bytes()
 }
 
-// При проверке правки снимаем только обычные отметки, возможные в документе задач.
+// editableMark limits edit verification to standard marks in the task document.
 func editableMark(line mdscan.Line, box Checkbox) bool {
 	if line.HTML || line.Table {
 		return false
@@ -139,9 +140,9 @@ func (c Checkbox) Done() bool {
 	return box == "x" || box == "X"
 }
 
-// Похоже на задачу, но ParseCheckbox мог её и не разобрать: маркер списка у
-// начала строки или ячейки таблицы, а дальше скобки. Ссылки `[текст](url)` и
-// `[текст][метка]` сюда не попадают, иначе находкой стал бы каждый пункт со ссылкой.
+// LooksLikeCheckbox detects a list marker followed by brackets at the start
+// of a line or table cell, even if ParseCheckbox rejects it. It excludes links
+// like `[text](url)` and `[text][label]` to avoid flagging ordinary list items.
 func LooksLikeCheckbox(line string) bool {
 	return looseCheckboxRe.MatchString(strings.TrimLeft(line, " \t|>"))
 }

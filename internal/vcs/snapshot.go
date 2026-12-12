@@ -163,8 +163,8 @@ func (r Repo) ignored(ctx context.Context, env []string) ([]string, error) {
 	return names, nil
 }
 
-// Самоигнорирующий .gitignore шага не попадает ни в один снапшот: его выдаёт
-// игнорируемая запись, которой не было при pre и в которой он лежит.
+// HiddenRules finds a step's self-ignoring .gitignore, which neither snapshot
+// captures, by looking for a newly ignored entry that contains it.
 func (r Repo) HiddenRules(ctx context.Context, rev string, before []string) ([]string, error) {
 	var current []string
 	err := r.withIndex(ctx, func(env []string) error {
@@ -319,7 +319,7 @@ func (r Repo) resolve(ctx context.Context, rev string) (string, error) {
 	return hash, nil
 }
 
-// CommitTree возвращает дерево проверенного хеша коммита для поиска прогонов.
+// CommitTree validates a commit hash and returns its tree for run lookup.
 func (r Repo) CommitTree(ctx context.Context, commit string) (string, error) {
 	if !ValidHash(commit) {
 		return "", fmt.Errorf("неверный хеш коммита: %q", commit)
@@ -331,7 +331,7 @@ func (r Repo) CommitTree(ctx context.Context, commit string) (string, error) {
 	return tree, nil
 }
 
-// Изменения от from к to в формате --raw: из него же видно, что путь — подмодуль.
+// Changes compares from and to using --raw output, which also identifies submodule paths.
 func (r Repo) Changes(ctx context.Context, from, to string) ([]FileChange, error) {
 	out, err := r.output(
 		ctx,

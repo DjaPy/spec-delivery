@@ -31,8 +31,8 @@ type Finding struct {
 	Message string
 }
 
-// Строгий режим поднимает уровень только на выводе: правило своего уровня не
-// знает, поэтому находки одного прогона с флагом и без различаются лишь уровнем.
+// Strict promotes warnings to errors only in the output. Rules are unaware of
+// their severity, so findings differ only in severity with strict mode on or off.
 func Strict(findings []Finding) []Finding {
 	out := slices.Clone(findings)
 	for i := range out {
@@ -112,7 +112,8 @@ func fileReader(fsys fs.FS) func(string) ([]byte, error) {
 	}
 }
 
-// CheckFiles применяет те же правила к документам из коммита до создания рабочей копии.
+// CheckFiles applies the same rules to documents from a commit before a
+// worktree is created.
 func CheckFiles(name string, reader func(string) ([]byte, error)) []Finding {
 	a := artifacts{name: name, tasks: loadTasks(reader, name), proposal: loadProposal(reader, name)}
 
@@ -147,8 +148,8 @@ type source struct {
 	err    error
 }
 
-// Отсутствие файла отличается от пустого файла флагом, а не пустотой data:
-// пустой tasks.md — это change без задач, а не change без файла.
+// read uses the exists flag to distinguish a missing file from an empty one.
+// An empty tasks.md means the change has no tasks, not that the file is missing.
 func read(reader func(string) ([]byte, error), name, file string) source {
 	src := source{path: project.ArtifactPath(name, file)}
 
@@ -185,8 +186,8 @@ func loadTasks(reader func(string) ([]byte, error), name string) tasksFile {
 	return f
 }
 
-// Правилам по строкам нужны только строки, похожие на задачу: хранить ради них
-// каждую строку файла — значит держать в памяти и все пустые.
+// taskLike identifies which lines to retain for line-based rules, so we don't
+// have to keep the entire file, including blank lines, in memory.
 func taskLike(l mdscan.Line) bool {
 	return !skipped(l) && (counted(l) || tasksmd.LooksLikeCheckbox(l.Text))
 }

@@ -27,8 +27,8 @@ const (
 	colonSep = ": "
 )
 
-// Пустое значение едет как null: клиент отличает «снапшота ещё нет» от
-// пустой строки без указателей на строки.
+// nullable encodes an empty value as JSON null so clients can distinguish
+// a missing snapshot from an empty string without using string pointers.
 type nullable string
 
 func (n nullable) MarshalJSON() ([]byte, error) {

@@ -100,7 +100,7 @@ func (s documentSource) read(name string) ([]byte, error) {
 	return data, nil
 }
 
-// Рабочая копия выбирается один раз для всех документов строки.
+// readDocuments selects the worktree once for all documents in the row.
 func (v *reader) readDocuments(ctx context.Context, row *Row, file string) ([]Issue, error) {
 	row.Source = v.sources.state(row.Change)
 	switch row.Source {

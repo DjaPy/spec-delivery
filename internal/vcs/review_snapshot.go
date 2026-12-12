@@ -143,7 +143,7 @@ func readReviewObject(input []byte, hash string) (data, rest []byte, err error) 
 	return content[:size], content[size+1:], nil
 }
 
-// Contains проверяет адрес находки по сохранённым файлам, независимо от копий проверяющих.
+// Contains checks a finding's location against the saved files, not the reviewers' copies.
 func (s ReviewSnapshot) Contains(name string, line int) bool {
 	for _, file := range s.files {
 		if file.name != name || (file.mode != "100644" && file.mode != "100755") {

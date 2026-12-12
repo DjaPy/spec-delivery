@@ -53,7 +53,7 @@ func TestChainLocalLockAcrossProcesses(t *testing.T) {
 		binary,
 		"-test.run",
 		"^TestChainLocalLockAcrossProcesses$",
-	) //nolint:gosec // бинарь испытаний
+	) //nolint:gosec // test binary
 	command.Env = append(os.Environ(), childRoot+"="+root)
 	out, err := command.CombinedOutput()
 	unlock()
@@ -92,7 +92,7 @@ func TestChainOriginHasOneWinnerAndReconciles(t *testing.T) {
 		assert.Empty(t, run.record.ClaimFrom)
 	}
 
-	// Обе копии отправляют обновление с одним ожидаемым состоянием ссылки.
+	// Both clones push an update with the same expected ref state.
 	type attempt struct {
 		run *session
 		err error
@@ -116,7 +116,7 @@ func TestChainOriginHasOneWinnerAndReconciles(t *testing.T) {
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, CodeClaimLost, lost.Code)
 
-	// У победителя сохранено только намерение, как после потери ответа.
+	// The winner has saved only its intent, as if the push response were lost.
 	require.NoError(t, win.run.openRun(t.Context()))
 	assert.Equal(t, win.run.record.ClaimTo, win.run.record.Head)
 	assert.Equal(t, win.run.record.Head, vcstest.Git(t, remote, "rev-parse", ref))
@@ -180,7 +180,8 @@ func TestChainRestoresSavedResultAfterJournalFailure(t *testing.T) {
 	require.NoError(t, run.queueTransition(t.Context(), step, result, Active, "none", []journalEvent{event}))
 	after := run.record
 	require.Equal(t, 1, after.Cursor)
-	// Git уже продвинут, на диске сохранилось намерение до завершения операции.
+	// The Git ref has already advanced, but the saved intent is still on disk
+	// as it was before the operation completed.
 	step.To, step.Tree = after.Head, after.Tree
 	run.record = before
 	run.record.Transition, run.record.Phase = &step, PhasePublish

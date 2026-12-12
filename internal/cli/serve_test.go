@@ -14,7 +14,7 @@ func frame(body string) []byte {
 	return []byte("Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body)
 }
 
-// serve --stdio завершается кодом 0 на чистом EOF и отвечает на initialize.
+// TestServeCleanEOF checks that serve --stdio answers initialize and exits with code 0 on a clean EOF.
 func TestServeCleanEOF(t *testing.T) {
 	root := gitProject(t, "## 1. Шаг\n\n- [ ] 1.1 задача\n")
 
@@ -36,7 +36,7 @@ func TestServeCleanEOF(t *testing.T) {
 	require.Contains(t, string(body), root)
 }
 
-// serve без --stdio — ошибка использования.
+// TestServeRequiresStdio checks that omitting --stdio is a usage error.
 func TestServeRequiresStdio(t *testing.T) {
 	root := fixture(t, map[string]string{"demo": "## 1. Шаг\n\n- [ ] 1.1 задача\n"})
 	_, code, _ := exec(t, "serve", "--root", root)

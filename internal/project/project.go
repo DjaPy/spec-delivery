@@ -19,8 +19,8 @@ const (
 
 var ErrNoRoot = errors.New("каталог openspec/ не найден")
 
-// Корень как он задан: поиск вверх не идёт, иначе флаг --root молча уводил бы
-// работу в чужой проект, стоящий выше по дереву.
+// Root uses the given path without searching parent directories, so --root
+// cannot silently select a different project higher in the directory tree.
 func Root(fPath string) (string, error) {
 	dir, err := filepath.Abs(fPath)
 	if err != nil {
@@ -58,8 +58,8 @@ func FindRoot(start string) (string, error) {
 	}
 }
 
-// Ошибка, отличная от «нет такого файла», означает, что каталог есть, но
-// недоступен; трактовать её как отсутствие корня — значит молча уйти выше.
+// hasOpenSpec propagates errors other than a missing directory. Treating an
+// inaccessible directory as missing would silently continue the search upward.
 func hasOpenSpec(dir string) (bool, error) {
 	info, err := os.Stat(filepath.Join(dir, OpenSpecDir))
 	switch {
@@ -89,8 +89,8 @@ func ChangeNames(root string) ([]string, error) {
 		if name == ArchiveDir || strings.HasPrefix(name, ".") {
 			continue
 		}
-		// DirEntry.IsDir() у симлинка на каталог даёт false, поэтому спрашиваем Stat:
-		// иначе change по ссылке молча пропал бы из отчёта.
+		// DirEntry.IsDir() returns false for symlinks to directories. Use Stat
+		// so the report doesn't silently omit changes reached through symlinks.
 		info, err := os.Stat(filepath.Join(dir, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

@@ -10,8 +10,8 @@ import (
 	"syscall"
 )
 
-// Блокировка не ждёт: вторая команда по тому же change'у получает ErrBusy, а не
-// висит молча. flock снимает ядро, если процесс упал, поэтому «зависшего» замка нет.
+// lock is nonblocking: a second command for the same change gets ErrBusy
+// instead of waiting silently. The kernel releases the flock if the process crashes.
 func (w Workspace) lock(change string) (func(), error) {
 	root, err := os.OpenRoot(w.state)
 	if err != nil {

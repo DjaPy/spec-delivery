@@ -12,7 +12,7 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
-// Observation хранит путь к локальным записям независимо от наличия Git.
+// Observation keeps the path to local records even when Git is unavailable.
 type Observation struct {
 	Repo vcs.Repo
 	ws   Workspace
@@ -41,8 +41,8 @@ func (o Observation) StatePath(ctx context.Context) (string, error) {
 	return o.ws.state, nil
 }
 
-// SavedGates читает YAML без подстановки refs: finish заменяет ref раньше,
-// чем сохраняет находки и post в YAML.
+// SavedGates reads the YAML without resolving snapshot refs: finish updates
+// the ref before saving the findings and post snapshot to the YAML.
 func (o Observation) SavedGates() ([]Gate, error) {
 	w := o.ws
 	if err := w.checkDirs(gatesDir); err != nil {

@@ -103,7 +103,7 @@ func TestCancelUnblocksWriteWithoutDeadline(t *testing.T) {
 	separator, err := header.ReadString('\n')
 	require.NoError(t, err)
 	require.Equal(t, "\r\n", separator)
-	<-out.began // заголовок принят; ни одного байта тела не читаем
+	<-out.began // The header has arrived; don't read any of the body.
 	select {
 	case <-out.began:
 	case <-time.After(5 * time.Second):
@@ -159,7 +159,7 @@ func TestNotificationGetsNoResponse(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"initialize","params":{"protocol":1}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"status"}`,
 	)
-	// уведомление без id не исполняется и не получает ответа; status отвечает.
+	// The server ignores the notification without an id and replies only to status.
 	require.Len(t, responses, 1)
 	require.Equal(t, "1", string(responses[0].ID))
 }

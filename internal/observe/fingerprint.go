@@ -37,8 +37,8 @@ func projectFingerprint(ctx context.Context, dir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// recordsFingerprint учитывает содержимое сохранённых записей даже тогда,
-// когда версия гейта или этап прогона не изменились; временные файлы не видны.
+// recordsFingerprint detects changes to saved records even when the gate
+// version or run phase stays the same. It ignores temporary files.
 func recordsFingerprint(ctx context.Context, dir string) (string, error) {
 	h := sha256.New()
 	root, err := os.OpenRoot(dir)

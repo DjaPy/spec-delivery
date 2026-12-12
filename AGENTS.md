@@ -78,8 +78,8 @@ whose outcome is unknown.
 
 - Before adding signal handling, lifecycle management, or a library wrapper, check
   the existing code, the change design, and the library API. Reuse existing mechanisms.
-- Target Go 1.27.3 and prefer the standard library. The CLI uses cobra and fang,
-  output uses lipgloss, and tests use testify.
+- Target the Go version in `go.mod` and prefer the standard library. The CLI uses
+  cobra and fang, output uses lipgloss, and tests use testify.
 - Comment why, not what. Do not comment every type or constant.
 - Assign call results to variables before using them as map keys, indices, or parts
   of compound return expressions.

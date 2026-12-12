@@ -1,4 +1,5 @@
-GO ?= $(shell command -v go1.27.3 2>/dev/null || command -v go 2>/dev/null || echo go)
+GO_VERSION := $(shell awk '$$1 == "go" {print $$2; exit}' go.mod)
+GO ?= $(shell command -v go$(GO_VERSION) 2>/dev/null || command -v go 2>/dev/null || echo go)
 BIN := bin/sdd
 PKG ?= ./...
 TESTFLAGS ?=
@@ -65,8 +66,8 @@ all-check: check-dependencies lint lint-specs test-coverage vuln ## Полная
 clean: ## Удалить артефакты сборки
 	rm -rf bin $(COVERPROFILE)
 
-# Версия берётся только из git-тегов. Перед bump/release секцию [Unreleased]
-# в CHANGELOG.md нужно вручную перенести в [X.Y.Z] - YYYY-MM-DD и закоммитить.
+# Git tags are the sole source of release versions. Before bumping or releasing,
+# move the [Unreleased] entries in CHANGELOG.md to [X.Y.Z] - YYYY-MM-DD and commit.
 define next_version
 $$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' | grep . || echo 0.0.0) | \
 	awk -F. -v part=$(1) '{ \

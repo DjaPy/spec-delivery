@@ -18,8 +18,8 @@ import (
 	"github.com/djapy/spec-delivery/internal/project"
 )
 
-// Находка описывается текстом строки, на которую должна указывать, а не её
-// номером: номер поехал бы от любой правки документа выше по файлу.
+// want identifies the expected line by its text, since edits earlier in the
+// document would shift its line number.
 type want struct {
 	rule  string
 	level Level

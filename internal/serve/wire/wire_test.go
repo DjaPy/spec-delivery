@@ -27,7 +27,8 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestReaderSplitAndJoinedFrames(t *testing.T) {
-	// Два кадра одним чтением, второй содержит кириллицу; длина считается в байтах.
+	// Read two frames at once. The second contains Cyrillic text to check that
+	// frame length is measured in bytes.
 	first := `{"jsonrpc":"2.0","id":1,"method":"status"}`
 	second := `{"jsonrpc":"2.0","id":2,"method":"gate/comment","params":{"text":"привет"}}`
 	joined := append(frame(first), frame(second)...)
@@ -75,7 +76,7 @@ func TestReaderHeaderTooLarge(t *testing.T) {
 }
 
 func TestReaderRejectsUnterminatedOversizedHeader(t *testing.T) {
-	// Чтение за пределом буфера означало бы ожидание клиента, который не шлёт CRLF.
+	// Reading past the buffer would mean waiting for a client that never sends CRLF.
 	input := io.MultiReader(strings.NewReader(strings.Repeat("x", maxHeaderBytes)), iotest.ErrReader(io.ErrNoProgress))
 	_, err := NewReader(input).Read()
 	require.ErrorIs(t, err, ErrHeaderTooLarge)

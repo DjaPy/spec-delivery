@@ -134,7 +134,7 @@ test('реальный шлюз DSH: владелец получает обзо�
   await iterator.return();
   assert.deepEqual(calls[0].argv, ['sandbox', '/fixture/sdd', 'serve', '--stdio']);
 
-  // Настоящий Client Remote поверх внутрипроцессного carrier; рабочий профиль не используется.
+  // Use the real Client Remote over an in-process carrier, without touching the working profile.
   const client = new Context();
   const clientRegistry = client.plugin(TypertRegistry);
   await clientRegistry;
@@ -196,8 +196,8 @@ test('несовместимый протокол не отдаёт обзор �
 async function liveGateway(t, fixture, targets) {
   return mountGateway(t, {
     targets, executable: fixture.bin, subprocess: fixture.subprocess,
-    // Шлюз и дочерний sdd настоящие; среда могла не предоставить платформенный Sandbox.
-    // Проверяем передачу политики, не выдавая эту фикстуру за проверку изоляции ОС.
+    // The gateway and child sdd are real, but the platform Sandbox may not be available.
+    // This fixture verifies that the policy is passed through, not that the OS enforces it.
     confine: async (argv, policy) => {
       assert.ok(Object.values(targets).some(target => target.cwd === policy.workspaceRoot && target.mode === policy.mode));
       return { argv, enforcement: 'full' };
@@ -377,11 +377,11 @@ test('реальный sdd: смена каталога той же сессии
   const [oldProcess] = fixture.processes;
   assert.equal(oldProcess.cwd, before.root);
 
-  // WorkingDirectoryService публикует эту запись через Session.append;
-  // SessionStore сам доставляет session/event(session, event) после записи в журнал.
+  // WorkingDirectoryService publishes this entry through Session.append;
+  // SessionStore dispatches session/event(session, event) after journaling it.
   const session = ctx.sessions.get('current');
   session.append('working-directory/change', { cwd: after.root });
-  // До следующего чтения или записи: они сами перепроверяют цель и могли бы скрыть пропуск события.
+  // Check before the next read or write, which would recheck the target and could hide a missed event.
   assert.ok(await oldProcess.waitForExit(AbortSignal.timeout(8_000)), 'Событие не остановило старый sdd');
   assert.deepEqual(await oldProcess.done, { exitCode: 0, signal: null });
   await assert.rejects(stream.next(), { code: 'sdd-panel/session-changed' });
@@ -414,7 +414,7 @@ test('реальный sdd: потерянный ответ запуска ша�
   const active = await watchUntil(stream, frame => frame.runs?.runs.some(run => run.state === 'running' && run.phase === 'agent'));
   assert.equal(active.runs.runs.length, 1);
   const [{ id }] = active.runs.runs;
-  // Исполнитель ждёт release: успеваем перекрыть ответ после получения id прогона.
+  // The agent waits for release, giving us time to block the reply after we get the run ID.
   process.holdOutput();
   await fixture.release();
   const persisted = await waitUntil(async () => {
@@ -466,7 +466,7 @@ test('реальный sdd: потерянный ответ приёмки не 
   const fresh = getGate(await invoke('readGate', 'current', { change, step }));
   const [process, otherProcess] = fixture.processes;
   assert.deepEqual(fixture.processes.map(proc => proc.cwd), [root, second.root]);
-  // Доставляем ответ на проверку корня; перекрываем stdout лишь при отправке самого решения.
+  // Let the root check reply through; block stdout only when the decision is sent.
   const holdAcceptanceReply = frame => {
     if (!frame.includes('"method":"gate/accept"')) return;
     process.stdin.off('data', holdAcceptanceReply);
@@ -504,7 +504,7 @@ test('реальный sdd: потерянный ответ приёмки не 
   await assert.rejects(readFile(second.reportPath), { code: 'ENOENT' });
   const otherReads = otherProcess.requests('status');
   assert.deepEqual(await invoke('readChange', 'second', { change }), await second.json('status', change));
-  assert.equal(otherProcess.requests('status'), otherReads + 1); // Тот же дочерний процесс обслуживает сессию.
+  assert.equal(otherProcess.requests('status'), otherReads + 1); // The same child process still serves the session.
   assert.equal(fixture.processes.length, 3);
   await reconnected.return();
   await otherStream.return();

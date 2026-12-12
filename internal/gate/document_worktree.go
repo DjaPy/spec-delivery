@@ -16,7 +16,7 @@ type DocumentWorktree struct {
 	Prefix string
 }
 
-// DocumentWorktree подтверждает связь с записью Git перед чтением документов.
+// DocumentWorktree verifies that Git recognizes the worktree before documents are read.
 func (w Workspace) DocumentWorktree(ctx context.Context, name string) (DocumentWorktree, error) {
 	if !fs.ValidPath(name) || name == "." || strings.ContainsRune(name, '/') {
 		return DocumentWorktree{}, errors.New("неверное имя изменения")

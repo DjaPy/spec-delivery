@@ -91,13 +91,13 @@ type fileCheck struct {
 
 var validName = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-// Сообщения yaml называют Go-типы конфига; человеку нужны ключ и строка.
+// YAML errors name the Go types; users need the key and line number.
 var (
 	unknownField = regexp.MustCompile(`^line (\d+): field (.+) not found in type`)
 	badType      = regexp.MustCompile(`^line (\d+): cannot unmarshal`)
 )
 
-// Нет файла — оба набора не настроены. Пустой файл — то же самое.
+// Load leaves both check sets unconfigured if the file is missing or empty.
 func Load(fsys fs.FS) (Config, error) {
 	data, err := project.ReadFile(fsys, ConfigFile)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -110,7 +110,7 @@ func Load(fsys fs.FS) (Config, error) {
 	return cfg, err
 }
 
-// Parse проверяет настройки, уже прочитанные из дерева запуска.
+// Parse validates configuration already read from the tree used for the run.
 func Parse(data []byte) (Config, error) {
 	var file fileConfig
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -149,7 +149,8 @@ func Parse(data []byte) (Config, error) {
 	return cfg, nil
 }
 
-// Декодирование в interface сохраняет типы скаляров и учитывает приоритет YAML merge.
+// validateScalars decodes into an interface to preserve scalar types and
+// respect YAML merge precedence.
 func validateScalars(document *yaml.Node) error {
 	var raw any
 	if err := document.Decode(&raw); err != nil {
@@ -226,7 +227,8 @@ func validateReviewer(where string, setting map[string]any) error {
 	return nil
 }
 
-// Типы отдельных проверок валидируются отдельно от структуры набора.
+// validateSetTypes validates each check's field types separately from the
+// structure of the set.
 func validateSetTypes(level Level, value any) error {
 	list, ok := value.([]any)
 	if !ok {
@@ -316,8 +318,8 @@ func decodeReason(err error) string {
 	return joined
 }
 
-// Сообщение начинается со слов, а не с имени файла: fang делает первое слово
-// ошибки заглавным, и путь стал бы «Sdd.yaml».
+// corrupt starts the message with prose rather than the filename, because
+// fang capitalizes the first word of an error and would turn it into Sdd.yaml.
 func corrupt(reason string, err error) error {
 	reason = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) {

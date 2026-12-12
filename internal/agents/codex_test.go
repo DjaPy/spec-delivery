@@ -15,7 +15,7 @@ import (
 
 func TestCodexRequiresTrustedHook(t *testing.T) {
 	dir := t.TempDir()
-	// Локальный заменитель отвечает построчно и использует тот же канал запуска задания.
+	// The local stub replies one line at a time and uses the same input channel for the prompt.
 	const script = `#!/bin/sh
 if [ "$1" = "exec" ]; then
   printf '%s\n' "$@" "$SDD_CODEX_RUN" "$SDD_CODEX_CONTEXT"

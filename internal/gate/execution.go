@@ -10,8 +10,8 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
-// Execution даёт управлению выполнением доступ к началу и завершению шага,
-// пока у изменения удерживается обычная блокировка.
+// Execution lets the runner start and finish a step while holding the usual
+// lock for the change.
 type Execution struct {
 	lease *executionLease
 }
@@ -54,7 +54,7 @@ type ExecutionProject struct {
 	Repo vcs.Repo
 }
 
-// Project возвращает проверенный репозиторий и каталог проекта внутри рабочей копии.
+// Project returns the verified repository and the project directory within the worktree.
 func (e Execution) Project(ctx context.Context, step string) (ExecutionProject, error) {
 	lease, err := e.lock(step)
 	if err != nil {

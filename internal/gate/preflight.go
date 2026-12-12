@@ -45,8 +45,9 @@ type Prepared struct {
 	Review   *review.Record
 }
 
-// Prepare проверяет условия под той же блокировкой, с которой затем открывается попытка.
-// Проверка исполнителя передаётся извне, чтобы операции со снимками не знали подключений.
+// Prepare checks the prerequisites under the same lock used to open the attempt.
+// The caller supplies the agent check so snapshot operations do not need to know
+// how to connect to the agent.
 func (e Execution) Prepare(
 	ctx context.Context, step string, verify func(context.Context, Prepared) error,
 ) (Prepared, error) {
@@ -152,8 +153,8 @@ func (w Workspace) previousChecks(ctx context.Context, name, step string) (check
 	if err != nil || run.State != "" {
 		return run, err
 	}
-	// Недействительный прогон хранится по дереву до проверок, хотя приёмка
-	// относится к дереву после них. Связь сохраняет запись выполнения.
+	// An invalid run is keyed by the tree before checks, but acceptance applies
+	// to the tree after checks. The execution record links the two.
 	ref, err := w.attemptFast(name, step, previous)
 	if err != nil || ref == nil {
 		return checks.Run{}, err

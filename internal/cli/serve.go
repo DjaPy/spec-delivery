@@ -59,7 +59,7 @@ func runServe(cmd *cobra.Command, root string) error {
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
 	srv := serve.New(resolved, in, out, logger)
 
-	// Сигналы уже обрабатывает fang: entrypoint не перехватывает их сам.
+	// fang already handles signals, so entrypoint doesn't intercept them.
 	ep := entrypoint.New(entrypoint.WithCatchSignals(), entrypoint.WithLogger(logger), entrypoint.WithServices(srv))
 	srv.SetShutdown(ep.Shutdown)
 

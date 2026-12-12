@@ -27,8 +27,8 @@ const (
 const reportHeader = "# Report\n\n" +
 	"> Это отчёт, а не задание: sdd дописывает сюда принятые шаги, задачи живут в tasks.md.\n"
 
-// Отчёт только растёт: файл открывается на дозапись, шапка пишется один раз,
-// при создании. Чекбоксов в записи нет, чтобы отчёт не читался как задания.
+// appendReport only appends to the report and writes the header once, when
+// the report is created. Entries omit checkboxes so they are not read as tasks.
 func appendReport(v View, file string) error {
 	root, err := os.OpenRoot(v.Worktree)
 	if err != nil {
@@ -128,8 +128,8 @@ func sameEntry(got, want string, compareReason bool) bool {
 	return true
 }
 
-// Изменяемые строки могут встречаться только по одному разу: иначе поддельный
-// отчёт мог бы добавить произвольные записи под видом полей проверки.
+// Each variable field may appear at most once. Otherwise, a forged report
+// could pass off arbitrary entries as check fields.
 func stableEntry(entry string, compareReason bool) ([]string, bool) {
 	lines := []string{}
 	times, outcomes, reasons := 0, 0, 0
@@ -189,8 +189,8 @@ func writeEntry(b *strings.Builder, v View) {
 	}
 }
 
-// Пометка комментария, перенесённого после refine: он относится к прошлой
-// попытке, и файла, к которому он привязан, в этой попытке может не быть.
+// CarriedNote marks a comment carried forward after refine. The comment refers
+// to an earlier attempt, and its file may not exist in the current attempt.
 func CarriedNote(c Comment) string {
 	if c.From == 0 {
 		return ""

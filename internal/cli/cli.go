@@ -31,8 +31,8 @@ const (
 	usageJSON = "машиночитаемый вывод"
 )
 
-// Команда возвращает ExitError, а main превращает её в код выхода: коды —
-// часть контракта CLI, по ним ветвятся хуки и IDE-клиенты.
+// ExitError carries the code that main uses as the process exit status.
+// Exit codes are part of the CLI contract: hooks and IDE clients branch on them.
 type ExitError struct {
 	Code int
 	Err  error

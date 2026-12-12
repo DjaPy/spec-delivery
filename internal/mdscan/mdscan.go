@@ -44,10 +44,9 @@ func (f fence) closedBy(marker, info string) bool {
 	return marker[0] == f.marker && len(marker) >= f.length && strings.TrimSpace(info) == ""
 }
 
-// Наружу идёт каждая строка; что с ней делать, решает вызывающий по признакам
-// Fenced, Comment, Table и HTML. Сканер не выбрасывает строки сам: правило
-// «содержимое блоков кода и комментариев не считается» должно быть видно там,
-// где применяется.
+// Walk visits every line and lets the caller decide what to do with the Fenced,
+// Comment, Table, and HTML flags. The scanner never discards lines, so callers
+// can make rules such as ignoring code blocks and comments explicit.
 func Walk(data []byte, visit func(Line)) Unclosed {
 	var (
 		w    walker
@@ -85,8 +84,8 @@ func (w walker) unclosed() Unclosed {
 	return u
 }
 
-// Состояние сканера передаётся значением: шаг возвращает разобранную строку и
-// следующее состояние, поэтому ни одна ветка не правит чужие переменные.
+// step takes the scanner state by value and returns the parsed line and the
+// next state without mutating the caller's variables.
 func (w walker) step(num int, text string) (Line, walker) {
 	line := Line{Num: num, Text: text}
 
@@ -123,8 +122,9 @@ func (w walker) step(num int, text string) (Line, walker) {
 	return line, w
 }
 
-// Комментарий посреди строки — не текст: `## Review <!-- три фокуса -->` —
-// это раздел Review, а пояснение в хвосте пункта не меняет сам пункт.
+// stripComments removes inline comments from the visible text. For example,
+// `## Review <!-- three review perspectives -->` is still a Review heading,
+// and a trailing comment does not change the list item.
 func stripComments(text string) string {
 	if !strings.Contains(text, commentOpen) {
 		return text

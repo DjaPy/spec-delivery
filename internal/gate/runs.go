@@ -29,7 +29,8 @@ func runFile(tree string, level checks.Level) string {
 	return filepath.Join(runsDir, checksDir, tree, string(level)+yamlExt)
 }
 
-// Запись того же дерева и набора заменяется: судят только по последнему прогону.
+// SaveRun replaces the record for the same tree and check set, so only the
+// latest run counts.
 func (w Workspace) SaveRun(run checks.Run) error {
 	if w.chain != nil {
 		w.state = w.chain.commonState
@@ -44,9 +45,9 @@ func (w Workspace) SaveRun(run checks.Run) error {
 	return w.writeYAML(file, run)
 }
 
-// Outcome — итог набора на дереве по его записи; записи нет — unchecked.
-// Запись, которая называет другое дерево или набор, чем её место, испорчена:
-// иначе подложенный файл выдал бы себя за прогон чужого дерева.
+// Outcome returns the recorded result for a tree and check set, or unchecked
+// if there is no record. If the contents do not match the record's path, the
+// record is corrupt: a planted file could otherwise impersonate another run.
 func (w Workspace) Outcome(tree string, level checks.Level) (checks.State, error) {
 	run, err := w.ReadChecks(tree, level)
 	if err != nil {
@@ -120,7 +121,7 @@ func validRun(run checks.Run) bool {
 	return run.State == checks.StatePassed
 }
 
-// Результат проверки должен соответствовать возможным исходам исполнителя.
+// A check result must be consistent with the possible outcomes of the runner.
 func validResult(result checks.Result) bool {
 	if result.Name == "" || result.Run == "" || result.Duration < 0 {
 		return false

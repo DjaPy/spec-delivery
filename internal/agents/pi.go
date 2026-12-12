@@ -22,7 +22,7 @@ var piSource string
 //go:embed extension.tmpl
 var extensionSource string
 
-// Общая часть формирует вызов sdd и одинаково обрабатывает ошибки в обоих расширениях.
+// extensionTemplate shares the sdd invocation and error handling between both extensions.
 func extensionTemplate(name, events string) *template.Template {
 	t := template.Must(template.New(name).Parse(extensionSource))
 	parsed := template.Must(t.Parse(events))
@@ -32,7 +32,7 @@ func extensionTemplate(name, events string) *template.Template {
 var piExtension = extensionTemplate("pi", piSource)
 
 type PiExecutor struct {
-	// Путь к sdd нужен обработчику, который запускается вне нашего процесса.
+	// The hook runs in a separate process and needs the path to sdd.
 	SDD string
 }
 

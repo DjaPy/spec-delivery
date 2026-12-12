@@ -102,7 +102,7 @@ func (r Repo) NewCommitAt(ctx context.Context, parent, tree, message string, at 
 	return commit, nil
 }
 
-// FileCommit готовит запись о переходе, не трогая ни рабочие файлы, ни индекс.
+// FileCommit prepares a transition commit without modifying the worktree files or the index.
 func (r Repo) FileCommit(ctx context.Context, parent, file string, data []byte, message string) (string, error) {
 	var tree string
 	err := r.withIndex(ctx, func(env []string) error {
@@ -192,8 +192,9 @@ func (r Repo) FetchChain(ctx context.Context, ref string) error {
 	return nil
 }
 
-// Явное ожидаемое состояние защищает создание и обновление ссылки от гонки.
-// Родство проверяется отдельно, чтобы переход никогда не переписывал историю.
+// PublishChain uses an explicit expected ref state to guard against races when
+// creating or updating the ref. It checks ancestry separately to prevent the
+// transition from rewriting history.
 func (r Repo) PublishChain(ctx context.Context, ref, before, after string) error {
 	if !ValidHash(after) {
 		return errors.New("неверный коммит публикации цепочки")

@@ -36,8 +36,8 @@ func checkPatch(c Context, cwd, input string) Result {
 	return result
 }
 
-// Поддерживаем блоки добавления, удаления и обновления. Перемещение требует отдельной
-// проверки двух путей и до её появления отправляется на решение человека.
+// parsePatch supports add, delete, and update blocks. Moves go to a human for
+// approval until the guard can check both paths separately.
 func parsePatch(input string) []patchFile {
 	lines := strings.Split(strings.TrimSuffix(input, "\n"), "\n")
 	if len(lines) < 3 || lines[0] != patchBegin || lines[len(lines)-1] != patchEnd {

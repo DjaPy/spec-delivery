@@ -10,8 +10,8 @@ send it back for revision, or roll it back.
   [Change chains](#change-chains) run multiple changes in order and save progress so you can resume.
 - The [DeepSeek Harness panel](#deepseek-harness-panel) shows the same project, runs, and gates.
 
-See the [architecture](docs/architecture.md) for the component layout,
-[design.md](docs/design.md) (in Russian) for design goals and milestones, and the
+See the [architecture](docs/architecture.md) for the component layout, the
+[design guide](docs/design.md) for goals and milestones, and the
 [changelog](CHANGELOG.md) for user-visible changes.
 
 ## Installation
@@ -20,15 +20,16 @@ The first prerelease, `v0.1.0-rc.1`, is being prepared and has not been publishe
 Once released, binaries for macOS and Linux will be available on
 [GitHub Releases](https://github.com/djapy/spec-delivery/releases). Windows is not yet supported.
 
-To build from a local checkout, you need Go 1.27.3 or later:
+To build from a local checkout, you need Go 1.27.5 or later (see [go.mod](go.mod)):
 
 ```sh
 make build             # bin/sdd
 ./bin/sdd version
 ```
 
-`make` looks for `go1.27.3` in `PATH` first, then `go`. To select a different version, use
-`make GO=/path/to/go build`. Put `sdd` on your `PATH` or invoke it by its absolute path.
+`make` looks for the versioned toolchain from `go.mod` in `PATH` first, then `go`.
+To select a different toolchain, use `make GO=/path/to/go build`. Put `sdd` on your
+`PATH` or invoke it by its absolute path.
 Steps and gates require Git 2.39 or later. Automated execution requires a configured
 agent; reading status does not.
 

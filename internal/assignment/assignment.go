@@ -54,7 +54,7 @@ func Text(req Request) (string, error) {
 	return out.String(), nil
 }
 
-// Берём строки выбранного раздела по позициям существующего разбора задач.
+// selected uses line numbers from the task parser to extract the requested section.
 func selected(tasks []byte, step string) (string, error) {
 	sections, broken := tasksmd.Parse(tasks)
 	if broken.Fence != 0 || broken.Comment != 0 || !model.ValidStep(step) {

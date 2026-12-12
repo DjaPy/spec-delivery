@@ -5,7 +5,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { createPanel } from '../panel.js';
 
-// Подменяем только управляемый процесс: Host по-прежнему читает реальные кадры v1.
+// Mock only the managed process; the Host still reads real v1 frames.
 async function scriptedOverview(root, reads) {
   const methods = Object.keys(reads);
   const replies = new Map(Object.entries({ initialize: { result: { protocol: 1, root, methods } }, ...reads }));

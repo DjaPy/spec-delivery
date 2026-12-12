@@ -111,8 +111,8 @@ func Lint(out io.Writer, findings []lint.Finding) error {
 	return nil
 }
 
-// Строка находки читается и человеком, и разборщиком вывода: место, уровень,
-// идентификатор правила, объяснение. Строка 0 — про файл целиком.
+// finding formats the location, level, rule ID, and explanation for both
+// humans and output parsers. A line number of zero refers to the whole file.
 func finding(f lint.Finding) string {
 	place := f.File
 	if f.Line > 0 {
@@ -128,9 +128,9 @@ func finding(f lint.Finding) string {
 	return line
 }
 
-// Имена и заголовки пришли из файлов проекта: управляющий символ в них сменил бы
-// в терминале заголовок окна или цвет, а невидимый символ форматирования (bidi)
-// показал бы имя файла не тем, что оно есть. В вывод они идут заменёнными.
+// Printable replaces control and formatting characters in names and headings
+// from project files. Control characters can change terminal titles or colors,
+// and invisible bidi characters can make filenames appear different.
 func Printable(text string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -140,8 +140,8 @@ func Printable(text string) string {
 	}, text)
 }
 
-// Одна строка для терминала: переводы строк (из stderr git) — пробелом, прочее
-// невидимое — как в Printable.
+// OneLine flattens text such as Git stderr to one terminal line by replacing
+// whitespace runs with spaces, then sanitizes it with Printable.
 func OneLine(text string) string {
 	flat := strings.Join(strings.Fields(text), wordSep)
 	return Printable(flat)
@@ -226,8 +226,8 @@ func Status(out io.Writer, changes []model.Change, details bool) error {
 	return nil
 }
 
-// Счётчики агента и человека печатаются раздельно: общий счётчик смешал бы
-// работу, которая ждёт агента, с работой, которая ждёт человека.
+// statusOne prints separate counts so the reader can tell which work is
+// waiting for an agent and which is waiting for a human.
 func statusOne(w io.Writer, c model.Change, details bool) error {
 	lines := []string{
 		nameStyle.Render(Printable(c.Name)) + colSep + readiness(c.Verdict),
@@ -256,8 +256,8 @@ func statusOne(w io.Writer, c model.Change, details bool) error {
 	return nil
 }
 
-// Заголовок обрезается, а не переносится: перенос уводит колонки kind и счётчиков
-// на следующую строку и ломает таблицу. Длина считается в знаках, не в байтах.
+// heading truncates rather than wraps so the kind and count columns stay on
+// the same line. It counts runes, not bytes.
 func heading(text string) string {
 	const width = 36
 

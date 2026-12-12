@@ -58,8 +58,8 @@ var rules = []rule{
 	{RuleSectionOrder, LevelWarning, sectionOrder},
 }
 
-// Нечитаемый артефакт — находка, а не обрыв: остальные change'и проверяются,
-// а код выхода 13 команда выставляет по самой находке.
+// unreadable reports an unreadable artifact without stopping lint. The command
+// can check the remaining changes and use the finding to select exit code 13.
 func unreadable(a artifacts) []hit {
 	var hits []hit
 	for _, f := range []struct {
@@ -77,7 +77,7 @@ func unreadable(a artifacts) []hit {
 	return hits
 }
 
-// Путь уже стоит в находке, поэтому из ошибки чтения берётся только причина.
+// reason omits the path from a read error because the finding already includes it.
 func reason(err error) string {
 	var readErr project.ReadError
 	if errors.As(err, &readErr) {
@@ -261,9 +261,9 @@ func modeUnrecognized(a artifacts) []hit {
 	}}
 }
 
-// Правило срабатывает только там, где ядро строку действительно не посчитало:
-// чекбокс в начале строки внутри HTML-блока ядро считает, и находка о том, что
-// он «не считается задачей», была бы неправдой.
+// hiddenCheckbox reports only lines the task parser did not count. The parser
+// counts checkboxes at the start of a line inside an HTML block, so reporting
+// those as uncounted would be incorrect.
 func hiddenCheckbox(a artifacts) []hit {
 	if !a.tasks.parsed() {
 		return nil
@@ -318,8 +318,8 @@ func nonstandardCheckbox(a artifacts) []hit {
 	return hits
 }
 
-// Содержимое блоков кода и HTML-комментариев не задача и не находка: ядро его
-// не считает, и правила о нём молчат.
+// skipped excludes code blocks and HTML comments: the task parser does not
+// count their contents as tasks, and lint rules do not report them.
 func skipped(l mdscan.Line) bool { return l.Fenced || l.Comment }
 
 func counted(l mdscan.Line) bool {
@@ -345,8 +345,8 @@ func emptySection(a artifacts) []hit {
 	return hits
 }
 
-// Разделы агента исполняются в порядке файла, поэтому ревью после правок или
-// работа после ревью означают шаги, которые пойдут не в том порядке.
+// sectionOrder flags agent sections that would run out of order, such as
+// review after fixes or implementation after review. Agents follow file order.
 func sectionOrder(a artifacts) []hit {
 	order := map[model.Kind]int{model.KindImpl: 0, model.KindReview: 1, model.KindFixes: 2}
 

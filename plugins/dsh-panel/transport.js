@@ -121,7 +121,7 @@ function notify(listener, value) {
     const result = listener(value)
     if (result?.then) void Promise.resolve(result).catch(() => {})
   } catch {
-    // Ошибка одного подписчика не должна останавливать чтение или других подписчиков.
+    // A failing subscriber must not interrupt reads or block other subscribers.
   }
 }
 
@@ -132,8 +132,8 @@ function watchPipe(stream, events) {
   })
 }
 
-// Работает только с выделенными raw pipes. Согласованием версии и завершением
-// managed range управляет Host; транспорт не запускает процесс и не посылает сигналы.
+// SddConnection uses only dedicated raw pipes. The Host handles version negotiation and
+// shuts down the managed range; the transport neither starts the process nor sends signals.
 export class SddConnection {
   #stdin
   #stdout
@@ -178,7 +178,7 @@ export class SddConnection {
     else if (!stdin.writable) this.#stdinClosed()
   }
 
-  // Снимок последних 4 КиБ исходного stderr; не предназначен для пересылки в Client.
+  // Snapshot of the last 4 KiB of raw stderr. Do not forward it to the Client.
   get diagnostics() {
     if (this.#stderrLength < STDERR_TAIL) return this.#stderr.toString('utf8', 0, this.#stderrLength)
     const bytes = Buffer.concat([this.#stderr.subarray(this.#stderrCursor), this.#stderr.subarray(0, this.#stderrCursor)])
@@ -195,7 +195,7 @@ export class SddConnection {
     }
     const id = this.#nextID++
     const frame = encodeRequest(id, method, params)
-    // Сериализация могла вызвать пользовательский toJSON, в том числе close/abort.
+    // Serialization may have invoked a custom toJSON that called close or triggered an abort.
     this.#checkRequest(signal)
     if (this.#writeBytes + frame.length > MAX_WRITE_BYTES) throw queueFull()
 
@@ -270,7 +270,7 @@ export class SddConnection {
       if (hasError && (!isRecord(error) || !Number.isSafeInteger(error.code) || typeof error.message !== 'string')) {
         throw protocolError('Неверная ошибка JSON-RPC SDD')
       }
-      // Поздний ответ после abort или повторный id не имеют получателя.
+      // Late replies after an abort and replies with a duplicate id have no recipient.
       const entry = this.#pending.get(id)
       if (entry && hasError) {
         const rejection = Object.assign(new Error(error.message), { code: error.code, data: error.data })
@@ -315,8 +315,8 @@ export class SddConnection {
     if (this.#closed) return
     if (this.#draining?.code !== 'SDD_EXIT') this.#draining = reason
     if (this.#drainTimer !== undefined) return
-    // done сообщает о выходе команды, а не о чтении всех байтов из её pipe.
-    // Читаем уже записанные ответы до EOF, но не ждём вечно оставшийся открытым stdout.
+    // done signals that the command exited, not that its pipe has been drained.
+    // Read buffered replies until EOF, but don't wait forever if stdout stays open.
     this.#drainTimer = setTimeout(() => this.#stdoutEnded(), EXIT_DRAIN_MS)
   }
 
@@ -333,7 +333,7 @@ export class SddConnection {
       try {
         this.#stdin.end()
       } catch {
-        // Владелец handle по-прежнему может использовать штатную лестницу остановки.
+        // The handle owner can still use the normal shutdown escalation sequence.
       }
     }
     const listeners = [...this.#closeListeners]

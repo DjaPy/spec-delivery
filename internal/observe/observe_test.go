@@ -147,7 +147,7 @@ func TestObserverPublishesSavedGateOnly(t *testing.T) {
 
 	rewrite(t, wt, "src.txt", "other\n")
 	requireChanged(t, poll(t, obs))
-	// Подменяем ref отдельно, как после прерванного finish до записи YAML.
+	// Update the ref on its own, as if finish had been interrupted before writing the YAML.
 	ref := "refs/sdd/demo/1/1/post"
 	vcstest.Git(t, root, "update-ref", ref, first.Attempt.Pre)
 	require.Empty(t, poll(t, obs))
@@ -272,7 +272,8 @@ func poll(t *testing.T, obs *Observer) []Event {
 	return events
 }
 
-// Возвращаем mtime, чтобы тест обнаруживал подмену чтения содержимого метаданными.
+// rewrite restores the mtime so the test catches code that checks metadata
+// instead of reading the file contents.
 func rewrite(t *testing.T, root, name, content string) {
 	t.Helper()
 	path := filepath.Join(root, name)

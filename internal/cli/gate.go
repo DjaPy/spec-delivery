@@ -186,8 +186,8 @@ func runGateRefine(cmd *cobra.Command, args []string, root string) error {
 	return runDecision(cmd, target, root, gate.StateRefined, kind)
 }
 
-// Change проверяется по корню проекта, как в status и lint; состояние гейтов
-// берётся из основного дерева, даже если корень найден внутри worktree.
+// openGate validates the change against the project root, like status and lint.
+// Gate state comes from the main tree even if the root is inside a worktree.
 func openGate(ctx context.Context, root string, args []string) (gate.Workspace, error) {
 	resolved, err := resolveRoot(root)
 	if err != nil {
@@ -222,8 +222,8 @@ func parsePlace(place string) (gate.Comment, error) {
 	return comment, nil
 }
 
-// Текст ошибки несёт имена файлов из worktree и stderr git: управляющие
-// символы в нём сменили бы в терминале заголовок окна или цвет.
+// printableError sanitizes worktree filenames and Git stderr in error messages.
+// Otherwise, control characters could change the terminal's title or colors.
 type printableError struct{ err error }
 
 func (e printableError) Error() string {
@@ -242,8 +242,8 @@ func printable(err error) error {
 	return exitErr
 }
 
-// Код выхода — по типу ошибки: предусловия шага и гейта отличаются от сбоя git
-// и окружения, которые получают IO_ERROR.
+// gateExit assigns an exit code based on the error type: step and gate
+// precondition failures are distinct from Git and environment failures (IO_ERROR).
 func gateExit(err error) error {
 	shown := printableError{err: err}
 	return ExitError{Code: ops.Code(err), Err: shown}

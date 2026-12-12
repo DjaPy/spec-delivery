@@ -23,8 +23,8 @@ type fixture struct {
 	wt   string
 }
 
-// Репозиторий с закоммиченным change'ем demo и его tasks.md; worktree появится
-// при первом шаге в .sdd/wt/demo.
+// newFixture creates a repository with the demo change and its tasks.md
+// committed. The first step creates the worktree at .sdd/wt/demo.
 func newFixture(t *testing.T, tasks string) fixture {
 	t.Helper()
 	files := map[string]string{"openspec/changes/demo/tasks.md": tasks, "a.go": "package a\n"}
@@ -687,8 +687,8 @@ func TestAcceptIsRepeatableAfterSaveFailure(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.ws.DecideWithReason(t.Context(), "demo", "1", gate.StateAccepted, "", "проверка повтора")
 	require.NoError(t, err)
-	// Отчёт дописан, а решение «не сохранилось»: файл гейта снова pending, а
-	// время решения в записи — от прошлого вызова.
+	// Simulate a failed save after the report was appended: restore the pending
+	// gate and give the report entry a timestamp from the earlier call.
 	require.NoError(t, os.WriteFile(gateFile, pending, 0o600))
 	reportFile := filepath.Join(f.wt, "openspec", "changes", "demo", "report.md")
 	written, err := os.ReadFile(reportFile)
@@ -916,7 +916,7 @@ func TestRetryStartDoesNotDuplicateCarriedComments(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.ws.Decide(t.Context(), "demo", "1", gate.StateRefined, gate.RefineCode)
 	require.NoError(t, err)
-	// Прерванный прошлый start успел перенести комментарий, но не сохранил гейт.
+	// The interrupted start carried the comment forward but did not save the gate.
 	commentsFile := filepath.Join(f.main, ".sdd", "gates", "demo", "1", "comments.yaml")
 	data, err := os.ReadFile(commentsFile)
 	require.NoError(t, err)

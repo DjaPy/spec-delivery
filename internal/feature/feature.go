@@ -198,7 +198,7 @@ func HasContext(text string) bool {
 		case line.Fenced || line.Comment || line.HTML || visible == "":
 			found, paragraph = paragraph, false
 		case contextLine.MatchString(line.Text):
-			// Предыдущий абзац может оказаться заголовком с подчёркиванием.
+			// The preceding paragraph might be a Setext heading.
 			paragraph = false
 		case contextTitle.MatchString(visible) || contextRef.MatchString(line.Text):
 			found, paragraph = paragraph, false

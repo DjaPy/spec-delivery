@@ -95,7 +95,7 @@ func (r codexRPC) send(req requestRPC, output any) error {
 func listCodexHooks(ctx context.Context, path, dir string) ([]codexHook, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	//nolint:gosec // путь разрешён из установленной программы, аргументы заданы здесь
+	//nolint:gosec // The path resolves to the installed executable, and the arguments are set here.
 	cmd := exec.CommandContext(ctx, path, "-c", codexHooksEnabled, "app-server", "--listen", "stdio://")
 	cmd.Dir = dir
 	in, err := cmd.StdinPipe()

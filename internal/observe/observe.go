@@ -1,6 +1,6 @@
-// Package observe наблюдает за сохранённым состоянием проекта: артефактами,
-// гейтами и прогонами. Сервер и sdd watch используют один и тот же наблюдатель,
-// поэтому записи другой команды CLI видны обоим.
+// Package observe monitors saved project state: artifacts, gates, and runs.
+// The server and sdd watch use the same observer implementation, so both see
+// updates written by other CLI commands.
 package observe
 
 import (
@@ -18,8 +18,8 @@ import (
 	"github.com/djapy/spec-delivery/internal/gate"
 )
 
-// PollInterval — период прохода по умолчанию. Наблюдение не накладывает чтения:
-// periodic по умолчанию пропускает тик, пока идёт предыдущий проход.
+// PollInterval is the default polling interval. Reads do not overlap: by
+// default, periodic skips ticks while the previous poll is still running.
 const PollInterval = 500 * time.Millisecond
 
 type Event struct {
@@ -63,15 +63,15 @@ func New(root string) *Observer {
 	return &Observer{root: root}
 }
 
-// Baseline снимает начальную базу до согласования версии: следующие изменения
-// публикуются только после неё.
+// Baseline captures the initial snapshot before protocol version negotiation.
+// Only subsequent changes are published.
 func (o *Observer) Baseline(ctx context.Context) error {
 	_, err := o.Poll(ctx)
 	return err
 }
 
-// Poll возвращает события успешных чтений, даже если другой источник не
-// прочитался. Его база остаётся прежней до следующего успешного чтения.
+// Poll returns events from sources it read successfully, even if another
+// source failed. A failed source keeps its previous snapshot until a read succeeds.
 func (o *Observer) Poll(ctx context.Context) ([]Event, error) {
 	cur := o.seen
 	var problems []error
@@ -149,7 +149,7 @@ func indexRuns(location gate.Observation) (map[string]gate.RunHeader, error) {
 	return byID, nil
 }
 
-// Service оборачивает наблюдатель в периодический сервис gokit-services.
+// Service wraps the observer in a gokit-services periodic service.
 func (o *Observer) Service(emit func(context.Context, []Event) error, logger *slog.Logger) *periodic.Service {
 	fn := func(ctx context.Context) error {
 		events, err := o.Poll(ctx)

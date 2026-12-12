@@ -34,7 +34,7 @@ func newGuardCmd() *cobra.Command {
 }
 
 func runGuard(cmd *cobra.Command, mode guard.Mode, file string, codexHook bool) error {
-	f, err := os.Open(file) //nolint:gosec // входной файл явно задан в команде
+	f, err := os.Open(file) //nolint:gosec // The command explicitly names the input file.
 	if err != nil {
 		return exitf(CodeReadError, "открыть описание задания: %w", err)
 	}

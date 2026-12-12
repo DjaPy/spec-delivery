@@ -89,8 +89,8 @@ type Finding struct {
 	Message string `yaml:"message"`
 }
 
-// Вид правки у попытки — либо её собственное решение refine, либо вход,
-// перенесённый из прошлой попытки, закрытой refine.
+// Attempt records the refine kind chosen in its own decision or carried
+// forward from an earlier refined attempt.
 type Attempt struct {
 	Number   int       `yaml:"number"`
 	State    State     `yaml:"state"`
@@ -107,8 +107,8 @@ type Attempt struct {
 	stale   bool
 }
 
-// Change и Step пишутся в файл для человека, но при чтении берутся из пути:
-// файл в .sdd/ мог править кто угодно, а имена задают пути записи.
+// Gate stores Change and Step for human readers, but loads them from the path.
+// Anyone could edit the file in .sdd/, and these names determine where writes go.
 type Gate struct {
 	Change   string    `yaml:"change"`
 	Step     string    `yaml:"step"`
@@ -257,9 +257,9 @@ func ParseRefine(s string) (Refine, error) {
 	return "", ErrBadRefine
 }
 
-// Workspace — основное дерево репозитория: состояние лежит в его .sdd/, даже
-// если команда запущена из worktree change'а. prefix — путь проекта от корня
-// репозитория («proj/»), когда openspec/ лежит в подкаталоге.
+// Workspace uses the repository's main worktree. Its .sdd/ holds state even
+// when a command runs from a change's worktree. If openspec/ is in a subdirectory,
+// prefix is the project path relative to the repository root (for example, proj/).
 type Workspace struct {
 	repo   vcs.Repo
 	state  string
@@ -372,9 +372,9 @@ func insideWorktree(dir string) (ownedPath, bool) {
 
 func (w Workspace) Root() string { return w.repo.Dir() }
 
-// .sdd/ должен быть обычным каталогом основного дерева и не приходить из
-// коммита: иначе состояние, блокировка и worktree уехали бы за пределы
-// репозитория, а гейты — из чужих рук.
+// .sdd/ must be a real, untracked directory in the main worktree. A symlink
+// could put state, locks, and worktrees outside the repository, and a commit
+// could supply someone else's gate state.
 func (w Workspace) checkState(ctx context.Context) error {
 	info, err := os.Lstat(w.state)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -431,8 +431,9 @@ func snapshotMessage(name, step string, attempt int, kind string) string {
 	return fmt.Sprintf("sdd %s %s #%d %s", name, step, attempt, kind)
 }
 
-// Файл гейта мог править человек или агент: всё, что уходит в git, в пути или
-// в терминал, — из закрытых наборов, проверенный хеш или проверенный путь.
+// A person or agent may have edited the gate file. Values passed to Git,
+// used in paths, or printed to the terminal must come from an allowlist
+// or be validated hashes or paths.
 func checkGate(g Gate) error {
 	for _, a := range g.Attempts {
 		problem := attemptProblem(a)
@@ -460,8 +461,8 @@ func attemptProblem(a Attempt) string {
 	}
 }
 
-// Каталоги состояния и worktree change'а — обычные каталоги: ссылка увела бы
-// блокировку, гейты или сам worktree за пределы репозитория.
+// Require real directories for the change's state and worktree. A symlink
+// could redirect the lock, gates, or worktree outside the repository.
 func (w Workspace) checkLinks(name string) error {
 	gates := changeDir(name)
 	wtDir := filepath.Join(worktreeDir, name)

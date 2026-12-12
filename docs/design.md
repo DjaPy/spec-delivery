@@ -1,222 +1,249 @@
-# workflow-sdd — дизайн
+# Spec Delivery design
 
-Open-source инструмент spec-driven разработки для нескольких CLI-агентов. Синтез двух
-прообразов:
+An open-source tool for spec-driven development with multiple CLI agents. It draws on two
+predecessors:
 
-- **FDD** (плагин Claude Code над OpenSpec) — дисциплина постановки: уровни фичи и
-  цепочки, закрытый словарь разделов `tasks.md`, готовность `true/false/null`, guard-хуки,
-  клейм через `origin`, `report.md`.
-- **SpecBuddy** (IntelliJ-плагин) — контроль результата: гейт после шага
-  (Accept / Refine doc|code|both / Rollback), снапшоты pre/post, worktree на единицу работы,
-  промпты с отрицательным периметром.
+- **FDD** (a Claude Code plugin built on OpenSpec) contributes a structured approach to defining
+  work: feature and chain levels, a fixed set of `tasks.md` sections, `true/false/null` readiness,
+  guard hooks, claiming work through `origin`, and `report.md`.
+- **SpecBuddy** (an IntelliJ plugin) contributes controls for reviewing results: a gate after each
+  step (Accept / Refine doc|code|both / Rollback), pre/post snapshots, a worktree per unit of work,
+  and prompts that spell out what is out of scope.
 
-Исходные исследования: `fdd-plagin-issledovanie.md`, `specbuddy-plagin-issledovanie.md`.
-Дизайн согласован в brainstorm-сессии 2026-09-19.
+Background research: `fdd-plagin-issledovanie.md`, `specbuddy-plagin-issledovanie.md`.
+The design was agreed on in a brainstorming session on 2026-09-19. This document
+records the design and its milestones. For the current implementation, see the
+[architecture guide](architecture.md).
 
 ---
 
-## 1. Решения
+## 1. Decisions
 
-| Тема | Решение |
+| Topic | Decision |
 | --- | --- |
-| Где контроль | Оба конца: проработка без развилок (FDD) + гейт после шага (SpecBuddy) |
-| Исполнители | Codex, pi и oh-my-pi в вехе 5. Claude Code отложен как необязательное подключение |
-| Уровни | Фича → change → цепочка |
-| Топология | Спеки и код в одном репозитории |
-| Ядро | Обязательный Go-бинарь `sdd` (Go 1.27.3); скиллы тонкие, правила — в коде |
-| Библиотеки | `github.com/DjaPy/gokit-services` — стандарт проекта для сервисной обвязки: `core/entrypoint` + `core/service` (жизненный цикл `sdd serve`), `workerpool` (параллельные цепочки, три ревьюера), `periodic` (`sdd watch`). Эти пакеты зависят только от stdlib. Тесты — `testify`, как в библиотеке. Тяжёлые пакеты (`kafka`, `dbservice`, `redisservice`, `grpc`, `http`, `healthserver`) не используем |
-| OpenSpec | Обёртка над `opsx:*`; формат `openspec/` не меняем |
-| Язык | Машиночитаемые токены — EN; проза и содержимое — на языке пользователя |
-| Оркестрация | Бинарь дирижирует: сам запускает агента на исполнение. Скиллы — только для проработки (диалог) |
-| Снапшоты | Worktree на change + скрытые refs `refs/sdd/<change>/<step>/<попытка>/{pre,post}`: refine и rollback не стирают снапшоты прошлых попыток |
-| Accept change | Ветка готова; вливает человек. Скиллы и `sdd` в интерактивном режиме не коммитят |
-| Цепочки | Локально — параллельные worktree; при общем `origin` — клейм содержательным коммитом |
-| Ревью | Три фокуса; исполнитель каждого настраивается (в т.ч. другой агент/модель) |
-| Проверки | Линтеры/типы/тесты запускает бинарь, не агент; `fast` после шага, `full` для готовности |
-| Панель | DeepSeek Harness — первый клиент `sdd serve`; состояние и решения принадлежат `sdd` |
-| Установка | `sdd init --agents …` раскладывает всё; скиллы вшиты в бинарь |
-| Аудитория | Публичный проект, двойное лицензирование: AGPL-3.0-or-later плюс коммерческая лицензия для закрытых интеграций и SaaS. Телеметрии нет. Figma — вне ядра |
-| CLI | `charm.land/fang/v2` (поверх `cobra`) для команд, справки и ошибок; `lipgloss/v2` для вывода; `bubbletea/v2` — под будущий интерактивный режим |
+| Control points | At both ends: resolve open decisions during grooming (FDD), then gate each step (SpecBuddy) |
+| Agents | Codex, pi, and oh-my-pi in milestone 5. Claude Code is deferred as an optional integration |
+| Levels | Feature → change → chain |
+| Repository layout | Specs and code live in the same repository |
+| Core | The Go binary `sdd` is required (see [go.mod](../go.mod) for the Go version). Skills stay thin; rules live in code |
+| Libraries | `github.com/DjaPy/gokit-services` is the project standard for service infrastructure: `core/entrypoint` + `core/service` (the `sdd serve` lifecycle), `workerpool` (parallel chains and three reviewers), and `periodic` (`sdd watch`). These packages depend only on the standard library. Tests use `testify`, as the library does. The project does not use heavier packages (`kafka`, `dbservice`, `redisservice`, `grpc`, `http`, `healthserver`) |
+| OpenSpec | Wrap `opsx:*` without changing the `openspec/` format |
+| Language | Machine-readable tokens are in English; prose and content are in the user's language |
+| Orchestration | The binary launches the agent to do the work. Skills are only for interactive grooming |
+| Snapshots | A worktree per change and hidden refs `refs/sdd/<change>/<step>/<attempt>/{pre,post}`. Refine and rollback preserve snapshots from previous attempts |
+| Accept change | The branch is ready for a human to merge. Skills and interactive `sdd` do not commit |
+| Chains | Use parallel worktrees locally. With a shared `origin`, claim the work with a substantive commit |
+| Review | Review from three perspectives. Each can be assigned to a different agent or model |
+| Checks | The binary, not the agent, runs linters, type checks, and tests. Run `fast` after a step and `full` to determine readiness |
+| Panel | DeepSeek Harness is the first client of `sdd serve`; `sdd` owns state and decisions |
+| Installation | `sdd init --agents …` sets everything up. The binary embeds the skills |
+| Audience | A public, dual-licensed project: AGPL-3.0-or-later plus a commercial license for closed-source integrations and SaaS. No telemetry. Figma is outside the core |
+| CLI | `charm.land/fang/v2` (on top of `cobra`) for commands, help, and errors; `lipgloss/v2` for output; `bubbletea/v2` for a future interactive mode |
 
 ---
 
-## 2. Компоненты
+## 2. Components
 
 ```
-sdd (Go, один бинарь)
-├── core/      модель: Feature, Change, Section{kind}, Chain, Link, Step
-│              парсеры: реестр фичи, tasks.md, chain.md, report.md
-│              резолвер: состояние, готовность (true/false/null), groomed
-├── lint/      форма артефактов
-├── vcs/       worktree, скрытые refs, синтетический снапшот (write-tree/commit-tree),
-│              rollback, claim через origin
-├── agents/    подключения codex | pi | omp: проверка готовности и отдельный запуск
-├── guard/     `sdd guard --run|--interactive`: tool-call JSON на stdin → allow|deny|ask
-├── checks/    запуск checks.fast / checks.full, результаты в .sdd/runs
-├── gate/      pending-гейты, комментарии, accept | refine{doc,code,both} | rollback
-├── stepwork/  выполнение одного шага, выбор следующего раздела, быстрые и полные проверки
-├── review/    три фокуса × настраиваемый исполнитель
-├── assignment/ встроенные шаблоны заданий и доработок
-├── serve/     JSON-RPC по stdio для тонких клиентов, `watch`
-└── install/   `sdd init`: вшитые скиллы, guard-адаптеры, `openspec init`
+sdd (Go, single binary)
+├── core/       model: Feature, Change, Section{kind}, Chain, Link, Step
+│               parsers: feature registry, tasks.md, chain.md, report.md
+│               resolver: state, readiness (true/false/null), groomed
+├── lint/       artifact format validation
+├── vcs/        worktrees, hidden refs, synthetic snapshots (write-tree/commit-tree),
+│               rollback, claim through origin
+├── agents/     codex | pi | omp adapters: readiness checks and separate launches
+├── guard/      `sdd guard --run|--interactive`: tool-call JSON on stdin → allow|deny|ask
+├── checks/     runs checks.fast / checks.full, stores results in .sdd/runs
+├── gate/       pending gates, comments, accept | refine{doc,code,both} | rollback
+├── stepwork/   runs one step, selects the next section, runs fast and full checks
+├── review/     three perspectives, each with a configurable reviewer
+├── assignment/ embedded assignment and refinement templates
+├── serve/      JSON-RPC over stdio for thin clients, `watch`
+└── install/    `sdd init`: embedded skills, guard adapters, `openspec init`
 ```
 
-**Инвариант:** решение принимается по артефактам, а не по ответу агента. После каждого
-запуска бинарь сам перечитывает `tasks.md`, diff и результаты проверок.
+**Invariant:** decisions are based on artifacts, not on the agent's response. After each
+run, the binary rereads `tasks.md`, the diff, and the check results itself.
 
-### Проверка действий исполнителей
+### Checking agent actions
 
-| Агент | Механизм на время запуска |
+| Agent | Mechanism used during a run |
 | --- | --- |
-| Codex | Подтверждённый через `/hooks` обработчик `PreToolUse`, проверяемый при запуске |
-| pi 0.84 | `-e <ext.ts>`, событие `tool_call` → `{ block: true, reason }` |
-| omp 18.2 | `-e <ext.ts>`, отдельный перевод событий оболочки и файловых инструментов |
+| Codex | `PreToolUse` handler approved through `/hooks` and verified at startup |
+| pi 0.84 | `-e <ext.ts>`, `tool_call` event → `{ block: true, reason }` |
+| omp 18.2 | `-e <ext.ts>`, with separate mappings for shell and file tool events |
 
-Правила общие для всех исполнителей. Подключение переводит событие и решение
-между форматом исполнителя и `sdd guard`.
+All agents follow the same rules. Each adapter translates events and decisions between
+its agent's format and `sdd guard`.
 
 ---
 
-## 3. Артефакты
+## 3. Artifacts
 
 ```
-openspec/                               как есть
-openspec/changes/<change>/report.md     append-only, шапка «это отчёт, не задание»
+openspec/                               unchanged
+openspec/changes/<change>/report.md     append-only report with a notice at the top
 features/<feature>/
-  context.md                            зачем, для кого, решения уровня фичи
-  tasks.md                              реестр подзадач
-  chains/<chain>.md                     звенья, переходы, Claim, Block, Log
-sdd.yaml                                конфиг проекта (без путей машины)
-.sdd/                                   локальное состояние, игнорирует сам себя: wt/, gates/, runs/
-~/.config/sdd/                          настройки машины
+  context.md                            purpose, audience, and feature-level decisions
+  tasks.md                              subtask registry
+  chains/<chain>.md                     links, transitions, Claim, Block, Log
+sdd.yaml                                project config (no machine-specific paths)
+.sdd/                                   local state; its own ignore rule keeps it out of Git: wt/, gates/, runs/
+~/.config/sdd/                          machine settings
 ```
 
-Строка реестра — `- [ ] <change> - <intent> deps: <changes|none>`.
-За выполнение продуктовой задачи отвечает тот, кто его запускает.
+The report notice starts with `> Это отчёт, а не задание` ("This is a report, not an
+assignment"). A registry entry takes the form `- [ ] <change> - <intent> deps: <changes|none>`.
+Whoever starts the change is responsible for delivering the product task.
 
-### Словарь разделов `tasks.md` change'а
+### Supported `tasks.md` sections for a change
 
-| Заголовок | kind | Исполнитель | В готовности | Шаг гейта |
+| Heading | kind | Who handles it | Counts toward readiness | Gated step |
 | --- | --- | --- | --- | --- |
-| `## N. <free name>` | impl | агент | да | да — раздел = шаг |
-| `## Review` | review | агент | да | да |
-| `## Acceptance fixes` | fixes | агент | да | да |
-| `## Acceptance` | acceptance | человек | нет | — |
-| `## Open questions` | questions | человек решает | нет | — |
-| `## Manual` | manual | человек делает | нет | — |
+| `## N. <free name>` | impl | Agent | Yes | Yes — one step per section |
+| `## Review` | review | Agent | Yes | Yes |
+| `## Acceptance fixes` | fixes | Agent | Yes | Yes |
+| `## Acceptance` | acceptance | Human | No | — |
+| `## Open questions` | questions | Human decides | No | — |
+| `## Manual` | manual | Human executes | No | — |
 
-- Готовность = `impl` + `review` + `fixes` закрыты **и** `checks.full` зелёный на текущем
-  дереве. Незнакомый раздел с открытыми пунктами, пустой `tasks.md` или устаревшие
-  проверки → `null` с указанием причины.
-- `## Acceptance fixes` при создании получает последний пункт «Re-run review on fixes».
-- Содержимое fenced-блоков при разборе игнорируется.
-- Отпечаток тела раздела хранится в `.sdd/` — видно правку после выполнения.
-- Машиночитаемые поля — закрытые наборы, пояснение только **после** токена:
-  `Mode: autonomous|interactive`, `Claim: free|active|done`, `Block: none (…)`,
-  вердикт звена `ready|not-ready`.
+- A change is ready when `impl`, `review`, and `fixes` are complete **and** `checks.full`
+  passes on the current tree. An unrecognized section with open items, an empty `tasks.md`,
+  or stale check results yield `null` with a reason.
+- When created, `## Acceptance fixes` gets a final item, "Re-run review on fixes".
+- The parser ignores the contents of fenced blocks.
+- The fingerprint of each section body is stored in `.sdd/` so edits made after completion
+  can be detected.
+- Machine-readable fields accept only a fixed set of values. Explanations go **after** the
+  token: `Mode: autonomous|interactive`, `Claim: free|active|done`, `Block: none (…)`,
+  and the link verdict `ready|not-ready`.
 
 ---
 
-## 4. Проверки
+## 4. Checks
 
 ```yaml
 checks:
-  fast:            # после каждого шага, до гейта
+  fast:            # after each step, before the gate
     - { name: lint,  run: "golangci-lint run ./..." }
     - { name: unit,  run: "go test ./... -short" }
-  full:            # готовность change, вердикт звена
+  full:            # change readiness and link verdict
     - { name: test,  run: "go test ./...", timeout: 15m }
 ```
 
-- Сейчас набор запускают вручную через `sdd check fast|full`; `step finish` до вехи 5
-  не запускает `fast`. Последний результат хранится в основном дереве в
-  `.sdd/runs/checks/<дерево>/<набор>.yaml` (команда, код, хвост вывода, SHA дерева).
-  Файлы фаз будущего runner'а `.sdd/runs/<id>.yaml` лежат отдельно.
-- В вехе 5 бинарь будет запускать `fast` в worktree после выхода агента.
-- Красный `fast` → один круг починки агентом в рамках шага → гейт с фактическим статусом.
-- Accept на красном — только с причиной, она пишется в `report.md` как отклонение.
-- `sdd init` предлагает команды по стеку (Makefile, go.mod, package.json, pyproject).
+- Before milestone 5, check suites are run manually via `sdd check fast|full`;
+  `step finish` does not run `fast`. The latest result is stored in the main worktree
+  at `.sdd/runs/checks/<tree>/<suite>.yaml` (command, exit code, output tail, and tree SHA).
+  The planned runner will store run phases separately in `.sdd/runs/<id>.yaml`.
+- Milestone 5 calls for the binary to run `fast` in the worktree after the agent exits.
+- If `fast` fails, the agent gets one attempt to fix the issue within the step. The gate
+  then shows the actual check status.
+- Accepting a step with failing checks requires a reason, recorded as a deviation in
+  `report.md`.
+- `sdd init` suggests commands based on the project's stack (Makefile, go.mod, package.json,
+  pyproject).
 
 ---
 
-## 5. Потоки
+## 5. Workflows
 
-**Шаг** (`sdd step run <change> <step> --agent …`): проверка условий запуска, затем
-отдельная рабочая копия и исходный снимок. После исполнителя идут быстрые проверки
-с одной возможной попыткой исправления. Затем сохраняется итоговый снимок и человек
-получает результат на приёмку. Этапы и исход хранятся в `.sdd/runs/<id>.yaml`.
+**Step** (`sdd step run <change> <step> --agent …`): check the preconditions, then prepare
+an isolated worktree and a `pre` snapshot. After the agent exits, run the fast checks and
+allow at most one fix attempt. Save the `post` snapshot and hand the result to a human for
+acceptance. Record the phases and outcome in `.sdd/runs/<id>.yaml`.
 
-Гейт: accept → запись в `report.md`; refine doc|code|both (вход — комментарии и вывод
-проверок) → новый прогон от pre; rollback → созданное шагом удаляется, изменённое восстанавливается из pre, чекбоксы
-раздела сняты.
-Закрытые чекбоксы при пустом diff — ошибка, не гейт.
+At the gate:
 
-**Изменение** (`sdd apply <change> --agent …`): один следующий раздел исполнителя
-за вызов. После принятия всех начатых шагов и закрытия работы исполнителя команда
-проверяет итоговое дерево с отчётом полным набором проекта.
+- `accept` records the decision in `report.md`.
+- `refine doc|code|both` starts a new run from `pre` with the comments and check output
+  as input.
+- `rollback` removes what the step created, restores what it changed from `pre`, and
+  unchecks the section's checkboxes.
 
-**Цепочка** (`sdd chain run <chain>`): preflight (все звенья groomed, `Mode: autonomous`,
-нет `Open questions`, стыки описаны, guard `--run` отвечает allow, в settings нет ask/deny
-на git) → claim → worktree цепочки от `Base` из файла → по звеньям: apply без гейтов →
-review → `checks.full` → вердикт по артефактам → ready: коммит звена, запись в Log,
-`report.md` предыдущих передаётся следующему; иначе `Block` и стоп. Гейты звеньев
-создаются после прогона, по одному на звено; rollback звена откатывает его и последующие.
+Checked boxes with an empty diff are an error and do not create a gate.
 
----
+**Change** (`sdd apply <change> --agent …`): run the next section assigned to the agent,
+one section per invocation. After all started steps have been accepted and all agent work
+is complete, the command runs the project's full check suite against the resulting tree,
+including the report.
 
-## 6. Протокол и панель DeepSeek Harness
-
-- `sdd serve --stdio` обслуживает один проект: JSON-RPC 2.0 с `Content-Length` по образцу
-  LSP, без сетевого порта. CLI и протокол используют одни операции `sdd`.
-- `sdd watch` и `serve` наблюдают сохранённое состояние, в том числе записи другого CLI.
-  `state/changed`, `run/progress` и `gate/pending` — подсказки перечитать состояние;
-  при новом подключении клиент читает его с диска, а не воспроизводит историю событий.
-- Гейт хранится на диске (`.sdd/gates/<change>/<step>/gate.yaml`) и переживает закрытие
-  клиента. Панель посылает `attempt` и `post`; `sdd` сверяет их под блокировкой до решения.
-  При конфликте панель обновляет гейт и не повторяет решение автоматически.
-- Комментарии к попытке хранятся в `.sdd/gates/<change>/<step>/comments.yaml`.
-- Панель DSH → Host-плагин → `sdd serve --stdio`. Панель показывает фичи, изменения,
-  разделы с раздельными счётчиками агента и человека, цепочки и гейты. Состояние,
-  проверки и решения остаются в `sdd`.
-- Возможный запуск `dsh headless` из `sdd` — отдельное подключение исполнителя;
-  оно не нужно ни протоколу, ни панели.
+**Chain** (`sdd chain run <chain>`): run preflight checks. All links must be groomed,
+`Mode: autonomous` must be set, there must be no `Open questions`, handoffs must be
+documented, guard `--run` must return `allow`, and settings must not contain `ask` or
+`deny` for Git. Then claim the chain and create its worktree from the `Base` in the chain
+file. For each link: apply without gates, review, run `checks.full`, and use the artifacts
+to determine the verdict. If `ready`, commit the link, add a `Log` entry, and pass the
+previous links' `report.md` files to the next link. Otherwise, record `Block` and stop.
+Create one gate per link after the run; rolling back a link also rolls back the links
+that follow it.
 
 ---
 
-## 7. Ошибки
+## 6. Protocol and DeepSeek Harness panel
 
-- Невыводимое → `null` с причиной; runner не стартует.
-- Неизвестность в git (ошибка `ls-remote`, не читается `origin/<chain>:<file>`) → клейм не
-  ставим, на локальную копию не откатываемся.
-- Таймаут агента → post-снапшот того, что есть, шаг `interrupted`, гейт с пометкой.
-- Обрыв `sdd` → фаза прогона в `.sdd/runs/<id>.yaml`, `sdd resume`.
-- Фиксированные коды выхода: `NO_ROOT`, `LINT`, `PREFLIGHT`, `CLAIM_LOST`,
-  `CHAIN_BLOCKED`, `GATE_PENDING`, …
-
-## 8. Тестирование
-
-- Юнит: парсеры, готовность, словарь, git-разбор guard; регрессии из FDD.
-- Git-фикстуры во временных репо: снапшоты, rollback, worktree, клейм через bare-origin.
-- `sdd-fake-agent` — скриптуемый агент для сквозных тестов runner/цепочек/гейтов без LLM.
-- Контракт адаптеров: guard-shim каждого агента на образцовых tool-call JSON.
-- Форматы из вшитых скиллов парсятся ядром.
-- Контрактные тесты протокола `serve`; панель DeepSeek Harness — против записанных сессий.
-- Живые агенты — ночной e2e, вне обязательного CI.
+- `sdd serve --stdio` serves one project using JSON-RPC 2.0 with LSP-style
+  `Content-Length` framing and no network port. The CLI and protocol share the same
+  `sdd` operations.
+- `sdd watch` and `serve` observe persisted state, including writes from another CLI
+  process. `state/changed`, `run/progress`, and `gate/pending` tell the client to reread
+  state. On a new connection, the client reads state from disk rather than replaying
+  the event history.
+- The gate is stored on disk (`.sdd/gates/<change>/<step>/gate.yaml`) so it survives
+  client shutdown. The panel sends `attempt` and `post`; `sdd` checks them under a lock
+  before applying the decision. On conflict, the panel refreshes the gate without
+  retrying the decision automatically.
+- Attempt comments are stored in `.sdd/gates/<change>/<step>/comments.yaml`.
+- DSH panel → Host plugin → `sdd serve --stdio`. The panel shows features, changes,
+  sections with separate counts for agent and human tasks, chains, and gates. State,
+  checks, and decisions stay in `sdd`.
+- Running `dsh headless` from `sdd` is a possible separate agent integration. Neither
+  the protocol nor the panel requires it.
 
 ---
 
-## 9. Вехи (OpenSpec changes)
+## 7. Errors
 
-| # | Change | Содержание | Зависит от |
+- If the state cannot be determined, return `null` with a reason and do not start the
+  runner.
+- If Git state is uncertain (`ls-remote` fails or `origin/<chain>:<file>` cannot be
+  read), do not claim the work or fall back to the local copy.
+- If the agent times out, take a `post` snapshot of the current state, mark the step
+  as `interrupted`, and flag the gate.
+- If `sdd` is interrupted, use the run phase saved in `.sdd/runs/<id>.yaml` to recover
+  with `sdd resume`.
+- Fixed exit codes: `NO_ROOT`, `LINT`, `PREFLIGHT`, `CLAIM_LOST`, `CHAIN_BLOCKED`,
+  `GATE_PENDING`, …
+
+## 8. Testing
+
+- Unit tests for parsers, readiness, supported section headings, and the guard's Git
+  parsing, plus regression cases from FDD.
+- Git fixtures in temporary repositories for snapshots, rollback, worktrees, and
+  claims through a bare `origin`.
+- `sdd-fake-agent`: a scriptable agent for end-to-end tests of the runner, chains, and
+  gates without an LLM.
+- Adapter contract tests that exercise each agent's guard shim with representative
+  tool-call JSON.
+- The core must be able to parse the formats from the embedded skills.
+- Contract tests for the `serve` protocol; tests for the DeepSeek Harness panel use
+  recorded sessions.
+- Reserve live-agent end-to-end tests for nightly runs, outside required CI checks.
+
+---
+
+## 9. OpenSpec change milestones
+
+| # | Change | Scope | Depends on |
 | --- | --- | --- | --- |
-| 1 | `core-model` | Go-модуль, CLI-скелет, модель, парсеры, резолвер, `sdd status --json`, коды выхода | — |
+| 1 | `core-model` | Go module, CLI skeleton, model, parsers, resolver, `sdd status --json`, exit codes | — |
 | 2 | `lint` | `sdd lint` | 1 |
-| 3 | `snapshots-gate` | worktree, refs, rollback, гейты на диске, комментарии | 1 |
-| 4 | `checks` | `checks.fast/full`, `.sdd/runs`, готовность с проверками | 1, 3 |
-| 5 | `agent-adapters-guard` | Codex, pi, oh-my-pi, проверка действий, задания, `step run`, `apply`, `run show` | 3, 4 |
-| 6 | `review` | три фокуса, настраиваемые исполнители | 5 |
-| 7 | `feature-level` | реестр фичи, скиллы проработки, `report.md` | 1, 5 |
-| 8 | `chains` | цепочки, claim, `chain run`, resume | 5, 6, 7 |
-| 9 | `serve-protocol` | `sdd serve --stdio`, `sdd watch`, приёмка с проверкой версии попытки | 3, 4, 5, 7, 8 |
-| 10 | `dsh-panel` | панель и гейт DeepSeek Harness | 9 |
-| 11 | `install` | `sdd init`, дистрибуция (brew, releases) | 5, 7 |
+| 3 | `snapshots-gate` | Worktrees, refs, rollback, gates on disk, comments | 1 |
+| 4 | `checks` | `checks.fast/full`, `.sdd/runs`, readiness based on check results | 1, 3 |
+| 5 | `agent-adapters-guard` | Codex, pi, oh-my-pi, agent action checks, assignments, `step run`, `apply`, `run show` | 3, 4 |
+| 6 | `review` | Three review perspectives, configurable reviewers | 5 |
+| 7 | `feature-level` | Feature registry, grooming skills, `report.md` | 1, 5 |
+| 8 | `chains` | Chains, claiming work, `chain run`, resume | 5, 6, 7 |
+| 9 | `serve-protocol` | `sdd serve --stdio`, `sdd watch`, acceptance with an attempt version check | 3, 4, 5, 7, 8 |
+| 10 | `dsh-panel` | DeepSeek Harness panel and gate | 9 |
+| 11 | `install` | `sdd init`, distribution (brew, releases) | 5, 7 |

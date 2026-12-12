@@ -24,8 +24,8 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
-// Используем настоящий CLI, а отдельный пайп позволяет независимо ждать процесс
-// и проверять окончание потока. Дедлайны не дают сломанному протоколу повесить тест.
+// liveSDD represents a real CLI subprocess. A separate stdout pipe lets tests
+// wait for the process and check for EOF independently. Deadlines prevent hangs if the protocol breaks.
 type liveSDD struct {
 	cmd    *osexec.Cmd
 	stdin  io.WriteCloser
@@ -97,8 +97,8 @@ func (s subprocessSDD) start(t *testing.T, env []string, args ...string) *liveSD
 
 func (p *liveSDD) wait(t *testing.T, code int) {
 	t.Helper()
-	// Wait сам по себе не даёт ограничить ожидание уже запущенного соединения
-	// с момента, когда клиент запросил остановку.
+	// Wait alone can't impose a deadline starting when the client requests
+	// shutdown of an already running connection.
 	done := make(chan error, 1)
 	p.waited = true
 	go func() { done <- p.cmd.Wait() }()
@@ -227,7 +227,7 @@ func (c *subprocessRPC) close(t *testing.T) {
 	t.Helper()
 	require.NoError(t, c.stdin.Close())
 	c.wait(t, CodeOK)
-	// Даже если наблюдатель успел дописать события, между ними нет другого stdout.
+	// The observer may have emitted more events, but stdout contains nothing else.
 	c.readDeadline(t)
 	for {
 		body, err := c.frames.Read()
@@ -258,8 +258,8 @@ func (m rpcMessage) failure(t *testing.T, code int, kind string) {
 	require.Empty(t, m.Result)
 }
 
-// pi ждёт явного разрешения вместо таймера: клиент гарантированно видит
-// незавершённый прогон, а сценарии остановки могут проверить PID исполнителя.
+// heldPi controls a pi stub that waits for an explicit release instead of a timer.
+// The client always sees an unfinished run, and shutdown tests can check the agent's PID.
 type heldPi struct {
 	pidFile, releaseFile string
 }
@@ -719,7 +719,7 @@ func stopWithBlockedOutput(t *testing.T, c *subprocessRPC) {
 		_, err = io.CopyN(io.Discard, r, int64(size))
 		require.NoError(t, err)
 	}
-	// Большое тело не помещается в pipe. Оставляем его открытым, не читая тело.
+	// The response body won't fit in the pipe. Leave the pipe open without reading the body.
 	require.NoError(t, c.cmd.Process.Signal(syscall.SIGTERM))
 }
 

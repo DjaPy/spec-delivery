@@ -31,7 +31,7 @@ func updatePlan(plan Plan, data []byte, claim Claim, block string, events []jour
 		}
 	}
 	if len(add) > 0 {
-		// Пустая строка завершает предшествующий HTML-блок Markdown.
+		// A blank line ends the preceding HTML block in Markdown.
 		add = append([]string{""}, add...)
 		rows = slices.Insert(rows, at, add...)
 	}

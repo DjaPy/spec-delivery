@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 
-// Проверяем чистую модель внутри фабрики модуля, не подменяя React или DOM.
+// Test the pure model inside the module factory without mocking React or the DOM.
 function clientModel() {
   let model;
   const checkpoint = '    return {\n      inject:';

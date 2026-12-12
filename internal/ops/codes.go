@@ -1,6 +1,6 @@
-// Package ops — общие операции чтения и исполнения, которые используют и CLI, и
-// протокол serve. Пакет не зависит от cobra: вывод и ExitError остаются в cli,
-// а JSON строится в cliout.
+// Package ops provides read and execution operations shared by the CLI and the
+// serve protocol. It does not depend on cobra: output and ExitError stay in cli,
+// and cliout builds the JSON.
 package ops
 
 import (
@@ -13,8 +13,8 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
-// Коды выхода — общий контракт CLI и протокола. Значения совпадают с кодами
-// цепочек в internal/chains (CodePending=16, CodeInterrupted=19).
+// These exit codes are shared by the CLI and the protocol. Their values match
+// the chain exit codes in internal/chains (CodePending=16, CodeInterrupted=19).
 const (
 	CodeOK          = 0
 	CodeUsage       = 1
@@ -30,12 +30,12 @@ const (
 	CodeInterrupted = 19
 )
 
-// ErrRead помечает ошибки чтения, у которых нет собственного типизированного
-// вида (например, часть документов продуктовой задачи не прочиталась).
+// ErrRead marks read errors without a type of their own, such as a failure to
+// read some of a feature's documents.
 var ErrRead = errors.New("не удалось прочитать проект")
 
-// Code переводит типизированную ошибку в код выхода CLI. Оба транспорта
-// используют одну таблицу, чтобы sddCode протокола совпадал с кодом CLI.
+// Code maps a typed error to a CLI exit code. Both interfaces use the same
+// mapping so the protocol's sddCode matches the CLI exit code.
 func Code(err error) int {
 	if err == nil {
 		return CodeOK
@@ -56,7 +56,7 @@ func Code(err error) int {
 	return stateCode(err)
 }
 
-// runCode распознаёт ошибки исполнения и общие ошибки операций.
+// runCode maps execution errors and errors shared by multiple operations to exit codes.
 func runCode(err error) (int, bool) {
 	switch {
 	case errors.Is(err, stepwork.ErrFullMissing):
@@ -80,7 +80,7 @@ func runCode(err error) (int, bool) {
 	}
 }
 
-// stateCode распознаёт ошибки гейта, vcs и чтения проекта.
+// stateCode maps gate, vcs, and project read errors to exit codes.
 func stateCode(err error) int {
 	switch {
 	case isType[gate.ArtifactError](err):

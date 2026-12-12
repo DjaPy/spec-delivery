@@ -21,7 +21,7 @@ export async function waitUntil(read, description) {
   assert.fail(`Не дождались: ${description}`);
 }
 
-// Реальный sdd и предсказуемый pi, без учётных данных и процессов рабочего профиля.
+// Uses the real sdd and a deterministic pi, without credentials or processes from the working profile.
 export async function liveFixture(t) {
   const bin = fileURLToPath(new URL('../../../bin/sdd', import.meta.url));
   await access(bin, constants.X_OK).catch(cause => {
@@ -69,7 +69,7 @@ if [ -f "$SDD_FIXTURE_FAIL" ]; then exit 7; fi
   };
   async function project(name) {
     const root = join(directory, name);
-    const change = 'demo'; // Одинаковый ключ в обеих сессиях проверяет маршрутизацию, а не случайный not-found.
+    const change = 'demo'; // Reuse the key in both sessions so a not-found result cannot mask a routing error.
     const feature = `${name}-feature`;
     const registry = `- [ ] ${change} - Сделать поиск deps: later\n- [ ] later - Добавить фильтры deps: none\n`;
     const registryPath = join(root, 'features', feature, 'tasks.md');
@@ -136,7 +136,7 @@ if [ -f "$SDD_FIXTURE_FAIL" ]; then exit 7; fi
             signal?.removeEventListener('abort', stop);
           }
         },
-        // Останавливаем только доставку ответа: операция в дочернем процессе продолжает выполняться.
+        // Block only response delivery; the operation in the child process keeps running.
         holdOutput() { child.stdout.unpipe(stdout); child.stdout.pause(); },
         resumeOutput() { child.stdout.resume(); },
         disconnect() { stdout.destroy(); child.stdout.resume(); },

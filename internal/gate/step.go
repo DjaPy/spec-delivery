@@ -134,8 +134,8 @@ func (w Workspace) start(ctx context.Context, name, step string) (View, error) {
 	return view, nil
 }
 
-// Вход refine — у последней попытки, закрытой не abort: отмена попытки не
-// отменяет замечаний человека к прошлой.
+// refineInput uses the last non-aborted attempt: aborting an attempt does not
+// discard the feedback on the previous one.
 func refineInput(g Gate) (Attempt, bool) {
 	for i := len(g.Attempts) - 1; i >= 0; i-- {
 		a := g.Attempts[i]
@@ -148,8 +148,8 @@ func refineInput(g Gate) (Attempt, bool) {
 	return Attempt{}, false
 }
 
-// Раздел шага проверяется до того, как появятся ветка и worktree: шаг
-// запускается, только если раздел выводится и в нём есть открытые задачи.
+// startable checks the section before the branch and worktree are created.
+// A step can start only if its section can be identified and has open tasks.
 func (w Workspace) startable(ctx context.Context, name, step string) (model.Section, error) {
 	data, err := w.startTasks(ctx, name)
 	if err != nil {
@@ -317,8 +317,8 @@ func onlyMarks(changed []string, tasks string, pre []byte, wtPath string) (bool,
 	return same, nil
 }
 
-// Находки — что шаг сделал с tasks.md: свой раздел закрыл не полностью или
-// отметил задачи чужого. Гейт они не останавливают, решение остаётся за человеком.
+// findings flags tasks left open in the step's section and tasks checked off
+// in other sections. These findings do not block the gate; the user decides.
 func findings(step, file string, pre, post []byte) []Finding {
 	var (
 		found   []Finding
@@ -408,8 +408,8 @@ func (w Workspace) begin(ctx context.Context, name string) (func(), error) {
 	return w.beginWithLock(ctx, name, w.lock)
 }
 
-// Имя change'а становится путём в .sdd/ и ref'ом, поэтому проверяется до
-// блокировки; .sdd/ со своим .gitignore создаётся до неё же.
+// Validate the change name and set up .sdd/ with its own .gitignore before
+// locking: the name is used in both a path under .sdd/ and a Git ref.
 func (w Workspace) beginWithLock(ctx context.Context, name string, lock func(string) (func(), error)) (func(), error) {
 	if err := w.checkName(ctx, name); err != nil {
 		return nil, err

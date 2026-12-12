@@ -446,8 +446,8 @@ window.__ModuleLoader__.load({
       return loaded?.key === key ? { result: loaded.result, fresh: Boolean(stamp && loaded.stamp === stamp) } : {};
     }
 
-    // run/list содержит только id/kind/phase/state. Очередь общая для одного поколения:
-    // навигация и обновление снимка не открывают ещё один набор параллельных запросов.
+    // run/list returns only id/kind/phase/state. Each generation shares one queue,
+    // so navigation and snapshot refreshes do not start separate batches of concurrent requests.
     const READ_LIMIT = 3;
     function createRunReader(remote, sessionId, root) {
       let active = 0;
@@ -464,7 +464,7 @@ window.__ModuleLoader__.load({
       function read(header, stamp, signal) {
         const sameHeader = value => value?.kind === header.kind && value.phase === header.phase && value.state === header.state;
         const found = cache.get(header.id);
-        // Даже завершённая цепочка может измениться без видимой смены заголовка.
+        // Even a completed chain can change without a corresponding change to its header.
         if (sameHeader(found) && found.stamp === stamp) return Promise.resolve(found.value);
         return new Promise((resolve, reject) => {
           queue.push({ signal, resolve, reject, task: async () => {
@@ -754,7 +754,7 @@ window.__ModuleLoader__.load({
       return records.flatMap(run => {
         const time = isString(run?.started) ? Date.parse(run.started) : NaN;
         if (!run?.step || !isString(run.step) || !Number.isFinite(time)) return [];
-        // RFC3339Nano в v1 хранит доли миллисекунды, потерянные при Date.parse.
+        // RFC3339Nano in v1 preserves sub-millisecond precision that Date.parse discards.
         const fraction = /\.(\d{1,9})(?:Z|[+-]\d{2}:\d{2})$/.exec(run.started)?.[1] ?? '';
         const subMs = Number(fraction.padEnd(9, '0').slice(3));
         return [{ run, time, subMs }];
@@ -834,7 +834,7 @@ window.__ModuleLoader__.load({
         if (current === 'fast' || current === 'fix') mark('future', 'finish');
         if (current === 'fix' || current === 'finish') checked('fast', run.checks?.fast?.state);
       } else if (run.phase === 'done') {
-        // У быстрых проверок один узел: протокол не сообщает номер прохода.
+        // Fast checks share one node because the protocol does not report the pass number.
         if (step) {
           if (run.state === 'pending') mark('done', ...ids);
           checked('fast', run.checks?.fast?.state);
@@ -1173,7 +1173,7 @@ window.__ModuleLoader__.load({
       async apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries));
         await ctx.remote.$mount(contribution);
-        // Поле Remote — отдельная зависимость. Она появляется только после $mount.
+        // The Remote field is a separate dependency and is only available after $mount.
         await ctx.inject(['slots', 'sidebarRightTabs', 'locale', 'remote', `remote.${service}`], scope => {
           const t = scope.locale.bind(namespace);
           const remote = scope.remote[service];

@@ -15,7 +15,7 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs/vcstest"
 )
 
-// Репозиторий с закоммиченным change'ем demo: шаги работают только на нём.
+// gitProject commits the demo change because steps require a committed change.
 func gitProject(t *testing.T, tasks string) string {
 	t.Helper()
 	return vcstest.Init(t, map[string]string{
@@ -282,7 +282,7 @@ func TestGateExitCodes(t *testing.T) {
 	}
 }
 
-// Гейт шага 1 в состоянии pending: шаг изменил a.go.
+// pendingStep edits a.go in step 1 and leaves its gate pending.
 func pendingStep(t *testing.T, root string) {
 	t.Helper()
 	_, code := run(t, root, "step", "start", "demo", "1")
@@ -463,8 +463,8 @@ func readFile(t *testing.T, dir, name string) string {
 	return string(data)
 }
 
-// Подменяет хеш pre в файле гейта шага 1: так тест получает файл, который
-// правил не sdd.
+// replacePre replaces the pre hash in the step 1 gate file to simulate an edit
+// made outside sdd.
 func replacePre(t *testing.T, root, pre string) {
 	t.Helper()
 	file := filepath.Join(root, ".sdd", "gates", "demo", "1", "gate.yaml")

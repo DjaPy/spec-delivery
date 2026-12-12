@@ -47,7 +47,7 @@ func Load(fsys fs.FS, name string) (model.Change, error) {
 	case err != nil:
 		return c, fmt.Errorf("состояние change %s: %w", c.Name, err)
 	default:
-		// Незакрытый блок в proposal режим не отменяет: находку о нём даёт lint.
+		// An unclosed block in the proposal does not invalidate the mode; lint reports it.
 		at, _ := ParseMode(proposal)
 		c.Mode = at.Mode
 	}

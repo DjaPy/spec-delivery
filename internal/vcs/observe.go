@@ -20,8 +20,8 @@ var observeEnv = []string{
 	"GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0",
 }
 
-// ObserveTree читает индекс и пути без status/diff: они могут обновлять
-// индекс или запускать фильтры. Содержимое путей читает сам наблюдатель.
+// ObserveTree reads the index and lists paths without using status or diff,
+// which can refresh the index or run filters. The observer reads file contents itself.
 func (r Repo) ObserveTree(ctx context.Context) (ObservedTree, error) {
 	head, err := r.observeOptional(ctx, CmdRevParse, flagVerify, flagQuiet, headRev)
 	if err != nil {

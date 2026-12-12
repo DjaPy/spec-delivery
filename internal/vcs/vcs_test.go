@@ -122,7 +122,8 @@ func TestGitRunsWithoutRepositoryHooks(t *testing.T) {
 	require.NoError(t, err)
 	_, err = repo.ChangeWorktree(t.Context(), "demo", dir, tasks)
 	require.NoError(t, err)
-	// Хук пишет «агент» в worktree: относительный core.hooksPath git ищет там.
+	// The simulated agent writes the hook in the worktree, where Git resolves
+	// a relative core.hooksPath.
 	file := filepath.Join(dir, ".hooks", "reference-transaction")
 	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
 	require.NoError(t, os.WriteFile(file, []byte(hook), 0o755))
@@ -150,7 +151,8 @@ func TestSwappedGitFileInWorktreeIsIgnored(t *testing.T) {
 	wt, err := repo.Worktree(t.Context(), dir)
 	require.NoError(t, err)
 
-	// «Агент» подменяет .git в worktree: чужой gitdir с фильтром и исключением.
+	// The simulated agent replaces the worktree's .git file with a pointer to
+	// another gitdir that contains a filter and an ignore rule.
 	fake := filepath.Join(vcstest.TempDir(t), "fake")
 	vcstest.Git(t, vcstest.TempDir(t), "init", "--quiet", fake)
 	fakeGit := filepath.Join(fake, ".git")

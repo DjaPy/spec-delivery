@@ -57,7 +57,7 @@ func TestExpectedVersionConflictKeepsState(t *testing.T) {
 			require.NotEqual(t, original.Attempt.Post, finished.Attempt.Post)
 			if tc.newAttempt {
 				require.Equal(t, original.Attempt.Number+1, finished.Attempt.Number)
-				// Изолируем номер как причину конфликта: даже при совпавшем post.
+				// Isolate the attempt number as the cause of the conflict by matching post.
 				expected.Post = finished.Attempt.Post
 			} else {
 				require.Equal(t, original.Attempt.Number, finished.Attempt.Number)

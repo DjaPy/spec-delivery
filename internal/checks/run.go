@@ -32,8 +32,8 @@ const (
 	StateUnchecked State = "unchecked"
 )
 
-// Exit имеет смысл, только если Exited: процесс, убитый по таймауту или
-// сигналом, кода не вернул.
+// Result records the outcome of a check. Exit is meaningful only if Exited is
+// true: a process killed on timeout or by a signal returns no exit code.
 type Result struct {
 	Name     string        `yaml:"name"`
 	Run      string        `yaml:"run"`
@@ -44,8 +44,8 @@ type Result struct {
 	Tail     string        `yaml:"tail"`
 }
 
-// Кавычки сохраняют отступы: YAML-эмиттер может неверно задать отступ
-// блочного скаляра, когда первая строка начинается с пробелов.
+// MarshalYAML quotes command and output text to preserve indentation. The
+// YAML emitter can misindent a block scalar whose first line starts with spaces.
 func (r Result) MarshalYAML() (any, error) {
 	type result Result
 	var node yaml.Node
@@ -70,9 +70,8 @@ type Run struct {
 	Checks    []Result  `yaml:"checks"`
 }
 
-// Execute прогоняет набор в dir — корне проекта внутри рабочей копии repo.
-// Отменённый контекст прерывает прогон: результата нет, вызывающий ничего не
-// записывает.
+// Execute runs the check set in dir, the project root within repo's worktree.
+// Canceling the context aborts the run without a result for the caller to record.
 func Execute(ctx context.Context, repo vcs.Repo, dir string, level Level, set []Check) (Run, error) {
 	tree, err := repo.Tree(ctx)
 	if err != nil {

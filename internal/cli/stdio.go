@@ -10,8 +10,8 @@ type stdioFile struct {
 	cleanup func()
 }
 
-// Переданные Cobra потоки уже принадлежат вызывающему коду; подготовка нужна
-// только для унаследованных стандартных дескрипторов процесса.
+// inheritStream prepares only the process's inherited standard streams.
+// Streams passed to Cobra remain owned by the caller.
 func inheritStream(stream any, inherited *os.File) (stdioFile, error) {
 	if file, ok := stream.(*os.File); ok && file == inherited {
 		return ownedStdio(file)

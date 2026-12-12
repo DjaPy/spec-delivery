@@ -83,14 +83,14 @@ type process struct {
 	copied chan struct{}
 }
 
-// Собственный пайп позволяет дождаться основного процесса, даже если его
-// потомок продолжает держать стандартный вывод открытым.
+// start uses its own output pipe so we can wait for the main process even if
+// a descendant keeps standard output open.
 func start(req Request) (*process, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("создать канал вывода: %w", err)
 	}
-	cmd := exec.Command(req.Path, req.Args...) //nolint:gosec // путь и аргументы задаёт вызывающий код, без оболочки
+	cmd := exec.Command(req.Path, req.Args...) //nolint:gosec // Caller supplies path and args; no shell.
 	cmd.Dir, cmd.Env = req.Dir, req.Env
 	var input *os.File
 	if req.Input != "" {
@@ -122,8 +122,8 @@ func start(req Request) (*process, error) {
 		done:   make(chan struct{}),
 		copied: make(chan struct{}),
 	}
-	// Wait ждёт сам процесс. Запись задания не задерживает его, если ввод
-	// держит открытым дочерний процесс, который ничего из него не читает.
+	// Wait tracks the main process itself. Writing the prompt cannot block
+	// Wait if a descendant keeps stdin open without reading from it.
 	if input != nil {
 		go func() {
 			_, _ = input.WriteString(req.Input)
@@ -158,7 +158,7 @@ func (p *process) wait(ctx context.Context, timeout time.Duration) State {
 		state = Interrupted
 		p.stop()
 	}
-	// Оставшийся потомок не должен менять дерево после завершения запуска.
+	// Prevent any remaining descendants from modifying the tree after the run ends.
 	p.signal(syscall.SIGKILL)
 	if p.input != nil {
 		_ = p.input.Close()
@@ -187,7 +187,7 @@ func (p *process) signal(sig syscall.Signal) {
 	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
 }
 
-// Пишет одна горутина; чтение происходит после завершения копирования.
+// tail is written by one goroutine and read only after copying finishes.
 type tail struct{ buf []byte }
 
 func (t *tail) Write(b []byte) (int, error) {

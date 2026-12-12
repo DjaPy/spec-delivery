@@ -1,5 +1,5 @@
-// Package vcstest создаёт git-репозитории для тестов, изолированные от настроек
-// машины: глобальный и системный конфиг, личность и HOME не влияют на результат.
+// Package vcstest creates Git repositories for tests. The host's global and
+// system Git configuration, commit identity, and HOME do not affect the tests.
 package vcstest
 
 import (
@@ -16,12 +16,12 @@ import (
 const (
 	gitBin        = "git"
 	initialBranch = "main"
-	dirPerm       = 0o755
-	filePerm      = 0o644
+	dirPerm       = 0o700
+	filePerm      = 0o600
 )
 
-// Коммиты фикстур делаются с личностью только в аргументах: окружение теста
-// остаётся без неё, как на машине, где git не настроен.
+// Pass the commit identity only as arguments when creating fixture commits.
+// The test environment has no identity, as on a machine without Git configured.
 var commitIdentity = []string{"-c", "user.name=test", "-c", "user.email=test@example.com"}
 
 var identityEnv = []string{
@@ -40,8 +40,9 @@ func Isolate(t testing.TB) {
 	}
 }
 
-// Init — репозиторий с одним коммитом из files. Путь без символических ссылок:
-// git сообщает реальные пути, а TempDir на macOS лежит за /var → /private/var.
+// Init creates a repository with a single commit containing files and returns
+// its resolved path. Git reports real paths, and on macOS the temporary
+// directory is reached through the /var symlink to /private/var.
 func Init(t testing.TB, files map[string]string) string {
 	t.Helper()
 	Isolate(t)
@@ -78,7 +79,7 @@ func Write(t testing.TB, dir string, files map[string]string) {
 
 func Git(t testing.TB, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(gitBin, args...) //nolint:gosec // аргументы задают тесты
+	cmd := exec.Command(gitBin, args...) //nolint:gosec // tests supply the arguments
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %s: %s", strings.Join(args, " "), out)

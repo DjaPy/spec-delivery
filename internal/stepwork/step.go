@@ -266,7 +266,7 @@ func agentOutcome(ctx context.Context, result agents.Result, err error) error {
 	return nil
 }
 
-// Сохраняем содержательные правки даже после остановки, когда исходный контекст уже отменён.
+// finish preserves substantive edits even when the run stops and its original context has been canceled.
 func (r execution) finish(
 	ctx context.Context,
 	dir gate.ExecutionProject,

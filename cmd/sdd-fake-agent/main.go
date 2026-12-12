@@ -30,7 +30,7 @@ func main() {
 }
 
 func run(file string) (int, error) {
-	data, err := os.ReadFile(file) //nolint:gosec // пользователь передаёт путь к проверочному сценарию
+	data, err := os.ReadFile(file) //nolint:gosec // The user supplies the path to the test scenario.
 	if err != nil {
 		return 0, fmt.Errorf("прочитать проверочный сценарий: %w", err)
 	}

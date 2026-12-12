@@ -22,7 +22,7 @@ import (
 	"github.com/djapy/spec-delivery/internal/vcs"
 )
 
-// NotFoundError — имя change'а или продуктовой задачи отсутствует в проекте.
+// NotFoundError reports that a named change or feature does not exist in the project.
 type NotFoundError struct {
 	Kind  string
 	Name  string
@@ -37,7 +37,7 @@ func (e NotFoundError) Error() string {
 	return msg
 }
 
-// UsageError — неверные параметры операции, общие для CLI и протокола.
+// UsageError reports invalid operation parameters in both the CLI and the protocol.
 type UsageError struct{ Msg string }
 
 func (e UsageError) Error() string { return e.Msg }
@@ -48,8 +48,9 @@ func (e rootSelectionError) Error() string { return "корень проекта
 
 func (e rootSelectionError) Unwrap() error { return e.cause }
 
-// ResolveRoot выбирает корень по правилам CLI: флаг задаёт корень без поиска
-// вверх, иначе корень ищется от рабочего каталога.
+// ResolveRoot follows the CLI rules for selecting the project root. If the
+// flag is set, it uses that path directly; otherwise it searches upward from
+// the working directory.
 func ResolveRoot(flag string) (string, error) {
 	if flag != "" {
 		resolved, err := project.Root(flag)
@@ -69,12 +70,12 @@ func ResolveRoot(flag string) (string, error) {
 	return resolved, nil
 }
 
-// selectChanges возвращает все активные change'и или один названный; отсутствующее
-// имя — NotFoundError.
+// selectChanges returns all active changes or just the named change. If the
+// name is not found, it returns NotFoundError.
 func selectChanges(root string, selection ...string) ([]string, error) {
 	names, err := project.ChangeNames(root)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // сообщение project.ReadError уже несёт путь
+		return nil, err //nolint:wrapcheck // The project.ReadError message already includes the path.
 	}
 	if len(selection) == 0 {
 		return names, nil
@@ -91,8 +92,8 @@ type StatusResult struct {
 	Changes []model.Change
 }
 
-// Status читает состояние активных change'ей и дополняет готовность полными
-// проверками по тем же правилам, что и sdd status.
+// Status reads the state of active changes and incorporates full check results
+// into their readiness verdicts, using the same rules as sdd status.
 func Status(ctx context.Context, rootFlag string, selection ...string) (StatusResult, error) {
 	root, err := ResolveRoot(rootFlag)
 	if err != nil {
@@ -180,7 +181,7 @@ type FeatureResult struct {
 	Features []feature.Overview
 }
 
-// FeatureStatus читает обзор продуктовой задачи (или всех) по правилам CLI.
+// FeatureStatus reads the overview for one feature or all features, following the CLI rules.
 func FeatureStatus(ctx context.Context, rootFlag string, selection ...string) (FeatureResult, error) {
 	root, err := ResolveRoot(rootFlag)
 	if err != nil {
@@ -224,7 +225,8 @@ const (
 	GateStored
 )
 
-// GateList возвращает последние попытки шагов; selection ограничивает одним change'ем.
+// GateList returns the latest attempt for each step. A selection limits the
+// results to one change.
 func GateList(ctx context.Context, mode GateReadMode, rootFlag string, selection ...string) (GatesResult, error) {
 	ws, err := OpenGate(ctx, rootFlag, selection...)
 	if err != nil {
@@ -241,7 +243,7 @@ func GateList(ctx context.Context, mode GateReadMode, rootFlag string, selection
 	return GatesResult{Root: ws.Root(), Views: views}, nil
 }
 
-// GateShow возвращает текущую попытку шага.
+// GateShow returns the current attempt for a step.
 func GateShow(ctx context.Context, mode GateReadMode, rootFlag, name, step string) (GatesResult, error) {
 	ws, err := OpenGate(ctx, rootFlag, name)
 	if err != nil {
@@ -258,14 +260,14 @@ func GateShow(ctx context.Context, mode GateReadMode, rootFlag, name, step strin
 	return GatesResult{Root: ws.Root(), Views: []gate.View{view}}, nil
 }
 
-// RunResult — прочитанная запись выполнения: шаг или цепочка.
+// RunResult holds a run record for either a step or a chain.
 type RunResult struct {
 	Root  string
 	Step  *gate.RunRecord
 	Chain *chains.Record
 }
 
-// RunShow читает запись выполнения: сначала цепочку, затем шаг.
+// RunShow reads a run record, looking for a chain run before trying a step run.
 func RunShow(ctx context.Context, rootFlag, id string) (RunResult, error) {
 	root, err := ResolveRoot(rootFlag)
 	if err != nil {
@@ -302,8 +304,9 @@ type RunOutcome struct {
 	Result stepwork.Result
 }
 
-// Run выполняет шаг (Step непустой) или изменение (Step пустой), сохраняя guard,
-// проверки и данные результата. Ошибка возвращается в исходном типизированном виде.
+// Run executes a step when Step is set or applies the change when Step is
+// empty. Both paths use the guard and checks and retain the result data.
+// Errors retain their original types.
 func Run(ctx context.Context, rootFlag string, req RunRequest) (RunOutcome, error) {
 	id, err := agents.ParseID(req.Agent)
 	if err != nil {
@@ -340,8 +343,8 @@ func Run(ctx context.Context, rootFlag string, req RunRequest) (RunOutcome, erro
 	return RunOutcome{Root: ws.Root(), Result: result}, runErr
 }
 
-// Executor подбирает адаптер исполнителя по идентификатору; root и путь бинаря
-// нужны подключениям, которые запускают sdd guard.
+// Executor selects an agent adapter by ID. Adapters that launch sdd guard
+// need the project root and executable path.
 func Executor(id agents.ID, root, sdd string) agents.Executor {
 	switch id {
 	case agents.Codex:
@@ -355,7 +358,8 @@ func Executor(id agents.ID, root, sdd string) agents.Executor {
 	}
 }
 
-// OpenGate проверяет корень и имя change'а, затем открывает состояние гейтов.
+// OpenGate validates the project root and any supplied change name, then opens
+// the gate state.
 func OpenGate(ctx context.Context, rootFlag string, selection ...string) (gate.Workspace, error) {
 	root, err := ResolveRoot(rootFlag)
 	if err != nil {

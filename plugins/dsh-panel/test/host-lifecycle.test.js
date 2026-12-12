@@ -114,7 +114,7 @@ test('обзор из своего корня не разрешает запис
 
   const offset = requests.length;
   gateRoot = '/other-project';
-  // Host должен сам обнаружить смену корня, даже без уведомления и нового кадра обзора.
+  // The Host must detect the root change without a notification or a new overview frame.
   await assert.rejects(panel.run(session, before.generation, { change: 'demo', agent: 'pi' }, signal), {
     code: 'scope-mismatch',
   });
@@ -137,7 +137,7 @@ test('поздний выход управляемого диапазона ра
 
   const before = await panel.overview(session, signal);
   assert.deepEqual(await processes[0].done, { exitCode: 0, signal: null });
-  // Фальшивые ожидания завершают первый цикл остановки за один оборот цикла событий.
+  // The stubbed waits let the first shutdown sequence finish in one turn of the event loop.
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['wait', 'terminate', 'wait']);
   await assert.rejects(panel.overview(session, signal), { code: 'shutdown-timeout' });
