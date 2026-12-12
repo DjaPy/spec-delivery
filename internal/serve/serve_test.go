@@ -54,7 +54,9 @@ func readResponses(t *testing.T, out *bytes.Buffer) []response {
 		require.NoError(t, err)
 		var resp response
 		require.NoError(t, json.Unmarshal(frame, &resp))
-		responses = append(responses, resp)
+		if len(resp.ID) != 0 {
+			responses = append(responses, resp)
+		}
 	}
 }
 

@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -56,7 +59,15 @@ func runServe(cmd *cobra.Command, root string) error {
 	if stdout.File != nil {
 		out = stdout.File
 	}
-	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
+	diagnostics := cmd.ErrOrStderr()
+	stderr, err := inheritStream(diagnostics, os.Stderr)
+	if err != nil {
+		diagnostics = io.Discard
+	} else if stderr.File != nil {
+		defer stderr.cleanup()
+		diagnostics = serveDiagnostics{file: stderr.File}
+	}
+	logger := slog.New(slog.NewTextHandler(diagnostics, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	srv := serve.New(resolved, in, out, logger)
 
 	// fang already handles signals, so entrypoint doesn't intercept them.
@@ -67,4 +78,21 @@ func runServe(cmd *cobra.Command, root string) error {
 		return ExitError{Code: ops.CodeIOError, Err: err}
 	}
 	return nil
+}
+
+// Bound writes to an inherited stderr pipe: diagnostics must not hold up
+// notification delivery or connection shutdown when the reader stops draining.
+type serveDiagnostics struct{ file *os.File }
+
+func (w serveDiagnostics) Write(p []byte) (int, error) {
+	const diagnosticTimeout = 100 * time.Millisecond
+	deadlineErr := w.file.SetWriteDeadline(time.Now().Add(diagnosticTimeout))
+	if deadlineErr != nil && !errors.Is(deadlineErr, os.ErrNoDeadline) {
+		return 0, fmt.Errorf("установить срок записи диагностики: %w", deadlineErr)
+	}
+	n, err := w.file.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("записать диагностику: %w", err)
+	}
+	return n, nil
 }

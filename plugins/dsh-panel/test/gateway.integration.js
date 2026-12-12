@@ -31,7 +31,7 @@ const { Peer } = await import('@deepseek-ai/dsh-client-connection');
 const { PanelRemote } = await import('../index.js');
 const { TYPERT, serviceKey } = await import('@workflow-sdd/dsh-panel/typert');
 
-function testHandle(protocol = 1) {
+function testHandle(protocol = 1, holdInitialize) {
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   const ended = Promise.withResolvers();
   const root = '/fixture';
@@ -39,6 +39,10 @@ function testHandle(protocol = 1) {
   stdin.on('data', frame => {
     const separator = frame.indexOf('\r\n\r\n');
     const request = JSON.parse(frame.subarray(separator + 4));
+    if (request.method === 'initialize' && holdInitialize) {
+      holdInitialize();
+      return;
+    }
     const result = request.method === 'initialize' ? { protocol, root, methods } : { schema: 1, root };
     const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
     stdout.write(Buffer.concat([Buffer.from(`Content-Length: ${payload.length}\r\n\r\n`), payload]));
@@ -179,6 +183,32 @@ test('реальный шлюз DSH: владелец получает обзо�
   await widget.dispose();
   assert.equal(registration, undefined);
   assert.equal(client.remote[serviceKey], undefined);
+});
+
+test('шлюз DSH передаёт причину таймаута initialize и позволяет переподключиться', { timeout: 5_000 }, async t => {
+  const clock = new AbortController();
+  const requested = Promise.withResolvers();
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 12_000 && !clock.signal.aborted ? clock.signal : realTimeout(ms));
+  let spawned = 0;
+  const { watch } = await mountGateway(t, {
+    targets: { current: { cwd: '/fixture', mode: 'workspace-write' } }, executable: 'sdd',
+    confine: async argv => ({ argv, enforcement: 'full' }),
+    subprocess: {
+      resolveExecutable: async () => '/fixture/sdd',
+      spawn: () => testHandle(1, spawned++ === 0 ? requested.resolve : undefined),
+    },
+  });
+  const stream = await watch('current');
+  const read = stream.next();
+  await requested.promise;
+  clock.abort(new DOMException('истёк срок', 'TimeoutError'));
+  await assert.rejects(read, { code: 'sdd-panel/initialize-timeout', message: 'sdd не ответил на initialize за 12 с.' });
+  const retry = await watch('current');
+  t.after(() => retry.return());
+  assert.equal((await retry.next()).value.root, '/fixture');
+  assert.equal(spawned, 2);
+  await retry.return();
 });
 
 test('несовместимый протокол не отдаёт обзор и не допускает запуск', async t => {

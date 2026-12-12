@@ -63,8 +63,7 @@ func New(root string) *Observer {
 	return &Observer{root: root}
 }
 
-// Baseline captures the initial snapshot before protocol version negotiation.
-// Only subsequent changes are published.
+// Baseline captures the initial snapshot without publishing its differences.
 func (o *Observer) Baseline(ctx context.Context) error {
 	_, err := o.Poll(ctx)
 	return err
@@ -165,8 +164,9 @@ func (o *Observer) Service(emit func(context.Context, []Event) error, logger *sl
 }
 
 func (s snapshot) equal(other snapshot) bool {
+	knownRuns := (s.runs == nil) == (other.runs == nil)
 	return s.artifacts == other.artifacts && s.git == other.git && s.worktrees == other.worktrees &&
-		s.records == other.records && reflect.DeepEqual(s.gates, other.gates) && maps.Equal(s.runs, other.runs)
+		s.records == other.records && reflect.DeepEqual(s.gates, other.gates) && knownRuns && maps.Equal(s.runs, other.runs)
 }
 
 func diff(prev, cur snapshot) []Event {
@@ -174,25 +174,34 @@ func diff(prev, cur snapshot) []Event {
 		return nil
 	}
 	events := []Event{{Method: "state/changed", Params: StateChanged{}}}
-	for _, key := range slices.Sorted(maps.Keys(cur.gates)) {
-		g := cur.gates[key]
+	if prev.gates != nil {
+		events = gateEvents(events, prev.gates, cur.gates)
+	}
+	if prev.runs != nil {
+		for _, id := range slices.Sorted(maps.Keys(cur.runs)) {
+			r := cur.runs[id]
+			if pr, ok := prev.runs[id]; !ok || pr != r {
+				events = append(events, Event{Method: "run/progress", Params: RunProgress{
+					ID: r.ID, Kind: r.Kind, Phase: r.Phase, State: r.State,
+				}})
+			}
+		}
+	}
+	return events
+}
+
+func gateEvents(events []Event, prev, cur map[string]gate.Gate) []Event {
+	for _, key := range slices.Sorted(maps.Keys(cur)) {
+		g := cur[key]
 		a, ok := g.Current()
 		if !ok || a.State != gate.StatePending || a.Post == "" || a.Number < 1 {
 			continue
 		}
-		pg := prev.gates[key]
+		pg := prev[key]
 		pa, _ := pg.Current()
 		if pa.State != a.State || pa.Number != a.Number || pa.Post != a.Post {
 			events = append(events, Event{Method: "gate/pending", Params: GatePending{
 				Change: g.Change, Step: g.Step, Attempt: a.Number, Post: a.Post,
-			}})
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(cur.runs)) {
-		r := cur.runs[id]
-		if pr, ok := prev.runs[id]; !ok || pr != r {
-			events = append(events, Event{Method: "run/progress", Params: RunProgress{
-				ID: r.ID, Kind: r.Kind, Phase: r.Phase, State: r.State,
 			}})
 		}
 	}

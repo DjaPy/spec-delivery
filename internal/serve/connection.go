@@ -147,32 +147,42 @@ func kind(value string) map[string]string { return map[string]string{"kind": val
 
 func (s *Server) handshake(ctx context.Context, cancel context.CancelCauseFunc, req wire.Request) error {
 	result, rpcErr := s.initialize(req)
-	if rpcErr == nil && !s.ready {
-		if err := s.observer.Baseline(ctx); err != nil {
-			rpcErr = operationErr(err)
-		}
-	}
 	if err := s.reply(ctx, req, result, rpcErr); err != nil {
 		return err
 	}
 	if rpcErr == nil && !s.ready {
 		s.ready = true
-		watcher := s.observer.Service(func(ctx context.Context, events []observe.Event) error {
-			for _, e := range events {
-				if err := s.send(ctx, wire.Notification{Method: e.Method, Params: e.Params}); err != nil {
-					cancel(err)
-					break
-				}
-			}
-			return nil
-		}, s.logger)
-		s.workers.Go(func() {
-			if err := watcher.Start(ctx); err != nil {
-				cancel(err)
-			}
-		})
+		s.workers.Go(func() { s.observeChanges(ctx, cancel) })
 	}
 	return nil
+}
+
+// Keep the initial scan off the request path, then reconcile reads that could
+// have happened before the first snapshot was taken.
+func (s *Server) observeChanges(ctx context.Context, cancel context.CancelCauseFunc) {
+	if err := s.observer.Baseline(ctx); err != nil && ctx.Err() == nil {
+		s.logger.Warn("наблюдение: источник не прочитан", "error", err)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	initial := wire.Notification{Method: "state/changed", Params: observe.StateChanged{Initial: true}}
+	if err := s.send(ctx, initial); err != nil {
+		cancel(err)
+		return
+	}
+	watcher := s.observer.Service(func(ctx context.Context, events []observe.Event) error {
+		for _, e := range events {
+			if err := s.send(ctx, wire.Notification{Method: e.Method, Params: e.Params}); err != nil {
+				cancel(err)
+				break
+			}
+		}
+		return nil
+	}, s.logger)
+	if err := watcher.Start(ctx); err != nil {
+		cancel(err)
+	}
 }
 
 func (s *Server) startAction(

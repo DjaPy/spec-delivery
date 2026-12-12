@@ -48,8 +48,22 @@ func TestDiff(t *testing.T) {
 		},
 		{
 			name: "начало прогона",
+			prev: snapshot{runs: map[string]gate.RunHeader{}},
 			next: snapshot{runs: map[string]gate.RunHeader{"run1": progress}},
 			want: []Event{changed, runEvent},
+		},
+		{
+			name: "первое успешное чтение прежних записей после ошибки",
+			next: snapshot{
+				gates: map[string]gate.Gate{"demo/1": pending},
+				runs:  map[string]gate.RunHeader{"run1": progress},
+			},
+			want: []Event{changed},
+		},
+		{
+			name: "первое успешное чтение пустого списка прогонов",
+			next: snapshot{runs: map[string]gate.RunHeader{}},
+			want: []Event{changed},
 		},
 		{
 			name: "удаление прогона",

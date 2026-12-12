@@ -72,6 +72,7 @@ window.__ModuleLoader__.load({
         moduleTitle: 'Spec-driven development',
         description: 'Plan changes, run steps, and review their results.', loading: 'Connecting to SDD…', reading: 'Reading saved state…',
         unavailable: 'The SDD connection is not available.', stale: 'Disconnected: these results may be out of date.',
+        reconnecting: 'Reconnecting to SDD…',
         features: 'Features', changes: 'Active changes', gates: 'Gates', runs: 'Saved runs', sections: 'Sections and steps',
         empty: 'No entries', unknown: 'Unknown', pending: 'Not ready', ready: 'Ready', done: 'Marked complete in registry',
         open: 'Not marked complete in registry', dependencies: 'Dependencies', accepted: 'Accepted steps', source: 'Source',
@@ -132,6 +133,7 @@ window.__ModuleLoader__.load({
         moduleTitle: 'Разработка по спецификациям',
         description: 'Планируйте изменения, запускайте шаги и принимайте результаты.', loading: 'Подключение к SDD…', reading: 'Читаем сохранённое состояние…',
         unavailable: 'Подключение к SDD недоступно.', stale: 'Связь потеряна: показанные данные могли устареть.',
+        reconnecting: 'Восстанавливаем подключение к SDD…',
         features: 'Продуктовые задачи', changes: 'Активные изменения', gates: 'Гейты', runs: 'Сохранённые прогоны', sections: 'Разделы и шаги',
         empty: 'Нет записей', unknown: 'Неизвестно', pending: 'Не готово', ready: 'Готово', done: 'Отмечено в реестре',
         open: 'Не отмечено в реестре', dependencies: 'Зависимости', accepted: 'Принятые шаги', source: 'Источник',
@@ -373,6 +375,13 @@ window.__ModuleLoader__.load({
     const disclosure = (label, ...children) => h('details', null, h('summary', null, label), h('div', { className: 'sdd-block' }, ...children));
     const field = (label, control) => h('label', { className: 'sdd-field' }, muted(label), control);
     const diagnostic = error => [error?.code, error?.details?.sddCode, error?.message].filter(value => value != null).join(' · ');
+    function connectionFeedback({ data, error, reconnecting }, canConnect, t) {
+      const timedOut = error?.code === 'sdd-panel/initialize-timeout' && error.message;
+      const heading = data ? t('stale') : timedOut || t(error || !canConnect ? 'unavailable' : 'loading');
+      const detail = error ? (timedOut ? (data ? error.message : '') : diagnostic(error))
+        : data && reconnecting && canConnect ? t('reconnecting') : '';
+      return { message: [heading, detail].filter(Boolean).join(' '), retryLabel: error ? t('reconnect') : null };
+    }
     const truthBadge = (value, yes, no, t) => badge(t(value === true ? yes : value === false ? no : 'unknown'),
       value === true ? 'good' : value === false ? 'warn' : undefined);
     const truth = (value, why, label, yes, no, t) => info(t(label), h('div', { className: 'sdd-info' },
@@ -392,37 +401,50 @@ window.__ModuleLoader__.load({
     const rawText = value => h('code', null, value);
     const docOf = (result, root) => result?.ok && result.value?.schema === 1 && result.value.root === root ? result.value : null;
 
+    // A disposed watch can still settle a pending read. Keep both callbacks behind its lifetime guard.
+    function startOverviewWatch(remote, sessionId, onData, onError) {
+      const lifetime = new AbortController();
+      const signal = lifetime.signal;
+      let stream;
+      const done = (async () => {
+        try {
+          stream = remote.watch(sessionId, signal);
+          for await (const data of stream) {
+            if (signal.aborted) return;
+            onData(data);
+          }
+          throw new Error('EOF');
+        } catch (error) {
+          if (!signal.aborted) onError(error);
+        }
+      })();
+      return { done, dispose() {
+        lifetime.abort();
+        stream?.dispose();
+      } };
+    }
+
     function useOverview(remote, sessionId) {
       const [attempt, setAttempt] = React.useState(0);
       const [view, setView] = React.useState({});
       const live = React.useRef(null);
       const reconnect = () => {
         live.current = null;
-        setView(previous => ({ data: previous.data }));
+        setView(previous => ({ data: previous.data, reconnecting: true }));
         setAttempt(value => value + 1);
       };
       React.useEffect(() => {
-        const lifetime = new AbortController();
-        let stream;
-        if (remote && sessionId) void (async () => {
-          try {
-            stream = remote.watch(sessionId, lifetime.signal);
-            for await (const data of stream) {
-              if (lifetime.signal.aborted) return;
-              live.current = data;
-              setView({ data, connected: true });
-            }
-            throw new Error('EOF');
-          } catch (error) {
-            if (lifetime.signal.aborted) return;
-            live.current = null;
-            setView(previous => ({ data: previous.data, error }));
-          }
-        })();
+        if (!remote || !sessionId) return;
+        const watch = startOverviewWatch(remote, sessionId, data => {
+          live.current = data;
+          setView({ data, connected: true });
+        }, error => {
+          live.current = null;
+          setView(previous => ({ data: previous.data, error }));
+        });
         return () => {
           live.current = null;
-          lifetime.abort();
-          stream?.dispose();
+          watch.dispose();
         };
       }, [remote, sessionId, attempt]);
       return { ...view, live, reconnect, attempt };
@@ -1181,14 +1203,15 @@ window.__ModuleLoader__.load({
             return h(SessionPanel, { key: sessionId, sessionId });
           }
           function SessionPanel({ sessionId }) {
-            const { data, connected, error, reconnect, live, attempt } = useOverview(remote, sessionId);
+            const overview = useOverview(remote, sessionId);
+            const { data, connected, error, reconnect, live, attempt } = overview;
+            const feedback = !connected && connectionFeedback(overview, remote && sessionId, t);
             return h('section', { 'aria-label': t('moduleTitle'), className: 'workflow-sdd' },
               h('style', null, css),
               h('div', { className: 'sdd-frame sdd-stack' },
                 !data && h('header', { className: 'sdd-project' }, mark('project'), h('h1', null, t('moduleTitle'))),
-                !connected && status(`${data ? t('stale') : error || !remote || !sessionId ? t('unavailable') : t('loading')}
-                  ${error ? diagnostic(error) : ''}`, Boolean(error), data ? 'warn' : error ? 'bad' : undefined),
-                error && h('div', { className: 'sdd-controls' }, button(t('reconnect'), reconnect)),
+                feedback && status(feedback.message, Boolean(error), data ? 'warn' : error ? 'bad' : undefined),
+                feedback?.retryLabel && h('div', { className: 'sdd-controls' }, button(feedback.retryLabel, reconnect)),
                 data && h(ProjectPanel, { key: `${attempt}:${data.generation}`, remote, sessionId, overview: data, connected, live, reconnect, t })),
             );
           }

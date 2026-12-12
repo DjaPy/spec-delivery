@@ -7,7 +7,7 @@ const root = '/project';
 const schema = 1;
 const methods = ['status', 'feature/status', 'gate/list', 'run/list', 'gate/show', 'run/show', 'gate/accept', 'gate/comment', 'step/run', 'apply'];
 
-function scriptedHandle({ gateList = () => ({ schema, root, gates: [] }), errors = {}, waitForExit, terminate } = {}) {
+function scriptedHandle({ gateList = () => ({ schema, root, gates: [] }), errors = {}, holdInitialize, waitForExit, terminate } = {}) {
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   const ended = Promise.withResolvers();
   const requests = [];
@@ -20,6 +20,10 @@ function scriptedHandle({ gateList = () => ({ schema, root, gates: [] }), errors
   stdin.on('data', frame => {
     const { id, method } = JSON.parse(frame.subarray(frame.indexOf('\r\n\r\n') + 4));
     requests.push(method);
+    if (method === 'initialize' && holdInitialize) {
+      holdInitialize();
+      return;
+    }
     const result = method === 'gate/list' ? gateList() : (replies[method] ?? { schema, root });
     const payload = errors[method] ? { error: errors[method] } : { result };
     const body = JSON.stringify({ jsonrpc: '2.0', id, ...payload });
@@ -62,6 +66,50 @@ function host(t, makeHandle) {
   };
   return { panel: mount(), mount, session, processes, signal: AbortSignal.timeout(2_000) };
 }
+
+test('Host различает таймаут initialize, отмену и ответ с ошибкой', { timeout: 5_000 }, async t => {
+  for (const cause of ['timeout', 'canceled', 'rpc-error']) {
+    await t.test(cause, async t => {
+      const clock = new AbortController();
+      const requested = Promise.withResolvers();
+      const client = new AbortController();
+      const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+      t.mock.method(AbortSignal, 'timeout', ms => {
+        if (ms === 12_000 && !clock.signal.aborted) return clock.signal;
+        return realTimeout(ms);
+      });
+      const { panel, session, processes } = host(t, index => {
+        if (index !== 0) return scriptedHandle();
+        if (cause === 'rpc-error') {
+          return scriptedHandle({ errors: { initialize: { code: -32602, message: 'неподдерживаемая версия' } } });
+        }
+        return scriptedHandle({ holdInitialize: requested.resolve });
+      });
+      const stream = panel.watch(session, client.signal);
+      const first = stream.next();
+      if (cause === 'rpc-error') {
+        await assert.rejects(first, { code: -32602, message: 'неподдерживаемая версия' });
+      } else {
+        await requested.promise;
+        if (cause === 'timeout') {
+          clock.abort(new DOMException('истёк срок', 'TimeoutError'));
+          await assert.rejects(first, { code: 'initialize-timeout', message: 'sdd не ответил на initialize за 12 с.' });
+        } else {
+          const closed = new DOMException('вкладка закрыта', 'AbortError');
+          client.abort(closed);
+          clock.abort(new DOMException('истёк срок', 'TimeoutError'));
+          await assert.rejects(first, error => error === closed);
+        }
+      }
+      assert.deepEqual(processes[0].requests, ['initialize']);
+      const second = panel.watch(session, realTimeout(2_000));
+      t.after(() => second.return());
+      assert.equal((await second.next()).value.root, root);
+      assert.equal(processes.length, 2);
+      await second.return();
+    });
+  }
+});
 
 test('при несовпадении или отсутствии корня gate/list Host не отдаёт гейты и прогоны и не пишет в sdd', async t => {
   const gate = { change: 'demo', step: '1', attempt: 1, post: 'a'.repeat(40), state: 'pending' };

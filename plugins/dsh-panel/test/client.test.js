@@ -35,9 +35,105 @@ function clientModel() {
   const checkpoint = '    return {\n      inject:';
   assert.equal(source.split(checkpoint).length, 2, 'unique Client module registration');
   runInNewContext(source.replace(checkpoint,
-    `    capture({ gateVersion, decisionPacket, gateRouteMismatch, writableSnapshot, createRunReader, readRuns, addressFeature, stepId, gateForRun, sectionMarker });\n${checkpoint}`),
-    { capture(value) { model = value; }, window: { __ModuleLoader__: { load: ({ factory }) => factory(() => ({})) } } });
+    `    capture({ gateVersion, decisionPacket, gateRouteMismatch, writableSnapshot, createRunReader, readRuns, addressFeature, stepId, gateForRun, sectionMarker, connectionFeedback, startOverviewWatch });\n${checkpoint}`),
+    { AbortController, capture(value) { model = value; }, window: { __ModuleLoader__: { load: ({ factory }) => factory(() => ({})) } } });
   return model;
+}
+
+test('при таймауте рукопожатия видны причина и возможность переподключения', () => {
+  const { connectionFeedback } = clientModel();
+  const t = key => ({ stale: 'Данные могли устареть.', reconnect: 'Подключиться заново', loading: 'Подключение…' })[key];
+  const error = { code: 'sdd-panel/initialize-timeout', message: 'sdd не ответил на initialize за 12 с.' };
+  for (const data of [undefined, { root: '/project' }]) {
+    const feedback = connectionFeedback({ data, error }, true, t);
+    assert.equal(feedback.message, `${data ? 'Данные могли устареть. ' : ''}${error.message}`);
+    assert.equal(feedback.retryLabel, 'Подключиться заново');
+  }
+  const replacement = connectionFeedback({}, true, t);
+  assert.equal(replacement.message, 'Подключение…');
+  assert.equal(replacement.retryLabel, null);
+});
+
+test('при явном переподключении видны ход подключения и предупреждение об устаревших данных', async () => {
+  const { connectionFeedback } = clientModel();
+  const registration = {};
+  await contribution(registration);
+  const data = { root: '/project' };
+  for (const [language, progress] of [
+    ['ru', 'Восстанавливаем подключение к SDD…'],
+    ['en', 'Reconnecting to SDD…'],
+  ]) {
+    const t = key => registration.labels[language][key];
+    assert.equal(connectionFeedback({ data }, true, t).message, t('stale'));
+    const pending = connectionFeedback({ data, reconnecting: true }, true, t);
+    assert.equal(pending.message, `${t('stale')} ${progress}`);
+    assert.equal(pending.retryLabel, null);
+    assert.equal(connectionFeedback({ reconnecting: true }, true, t).message, t('loading'));
+    assert.equal(connectionFeedback({ data, reconnecting: true }, false, t).message, t('stale'));
+  }
+});
+
+for (const outcome of ['ошибка', 'данные']) {
+  test(`отменённый поток старой сессии не обновляет новую: ${outcome}`, { timeout: 1500 }, async () => {
+    const { startOverviewWatch } = clientModel();
+    const newData = { root: '/new' };
+    const lateError = Object.assign(new Error('Таймаут initialize'), { code: 'sdd-panel/initialize-timeout' });
+    const oldRead = Promise.withResolvers();
+    const newRead = Promise.withResolvers();
+    const newConnected = Promise.withResolvers();
+    const disposed = [];
+    let oldReading = false;
+    const remote = { watch(sessionId, signal) {
+      let first = true;
+      return {
+        [Symbol.asyncIterator]() { return this; },
+        next() {
+          if (sessionId === 'old') {
+            if (oldReading) return Promise.resolve({ done: true });
+            oldReading = true;
+            return oldRead.promise;
+          }
+          if (!first) return newRead.promise;
+          first = false;
+          return Promise.resolve({ value: newData });
+        },
+        dispose() {
+          assert.equal(signal.aborted, true, 'сигнал отменён до закрытия потока');
+          disposed.push(sessionId);
+        },
+      };
+    } };
+    let view;
+    const onData = data => { view = { data, connected: true }; };
+    const onError = error => { view = { data: view?.data, error }; };
+    const oldWatch = startOverviewWatch(remote, 'old', onData, onError);
+    assert.equal(oldReading, true, 'у старого потока есть незавершённое чтение');
+    oldWatch.dispose();
+    const newWatch = startOverviewWatch(remote, 'new', data => {
+      onData(data);
+      newConnected.resolve();
+    }, onError);
+    try {
+      await newConnected.promise;
+      const connected = view;
+      assert.deepEqual(connected, { data: newData, connected: true });
+      if (outcome === 'ошибка') oldRead.reject(lateError);
+      else oldRead.resolve({ value: { root: '/old' } });
+      await oldWatch.done;
+      assert.equal(view, connected, 'новый снимок остаётся подключённым без ошибки старого потока');
+
+      const activeError = new Error('Текущий поток разорван');
+      newRead.reject(activeError);
+      await newWatch.done;
+      assert.deepEqual(view, { data: newData, error: activeError });
+    } finally {
+      newWatch.dispose();
+      oldRead.resolve({ done: true });
+      newRead.resolve({ done: true });
+      await Promise.all([oldWatch.done, newWatch.done]);
+    }
+    assert.deepEqual(disposed, ['old', 'new']);
+  });
 }
 
 test('локализованное название совпадает в меню, вкладке и карточке модуля', async () => {

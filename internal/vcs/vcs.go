@@ -238,12 +238,10 @@ func (r Repo) userConfig(ctx context.Context) ([]string, error) {
 	return args, nil
 }
 
-// Exit code 1 with no stderr means the key is not set in that scope.
 func (r Repo) userValue(ctx context.Context, key string) (string, error) {
 	for _, scope := range userScopes {
 		out, err := r.output(ctx, nil, CmdConfig, scope, flagIncludes, flagGet, key)
-		gitErr, ok := errors.AsType[Error](err)
-		if ok && gitErr.Stderr == empty {
+		if missingOptionalValue(ctx, err) {
 			continue
 		}
 		if err != nil {

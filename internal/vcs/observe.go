@@ -54,10 +54,15 @@ func (r Repo) ObserveTree(ctx context.Context) (ObservedTree, error) {
 
 func (r Repo) observeOptional(ctx context.Context, args ...string) (string, error) {
 	out, err := r.output(ctx, observeEnv, args...)
-	if gitErr, ok := errors.AsType[Error](err); ok && gitErr.Stderr == "" {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
-			return "", nil
-		}
+	if missingOptionalValue(ctx, err) {
+		return "", nil
 	}
 	return strings.TrimSpace(string(out)), err
+}
+
+// Use only for commands that define exit 1 as absent: valid config lookups,
+// quiet HEAD verification and quiet symbolic-ref. Git tracing can write stderr.
+func missingOptionalValue(ctx context.Context, err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == 1 && ctx.Err() == nil
 }

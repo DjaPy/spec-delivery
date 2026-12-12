@@ -187,8 +187,10 @@ same JSON the CLI would print. `error.data.kind` carries `gate-conflict` (`-3200
 `not-initialized` (`-32002`), or `busy` (`-32003`). Clients do not need to parse
 error text.
 
-After `initialize`, the client can read `status`, `feature/status`, `gate/list`,
-and `run/list`. In v1, `initialize` and `status` report the OpenSpec root, whereas
+The server replies to `initialize` before it scans the project for notifications.
+The client can then read `status`, `feature/status`, `gate/list`, and `run/list`
+without waiting for the first scan. In v1, `initialize` and `status` report the
+OpenSpec root, whereas
 gates are tied to the Git root. `run/list` does not report a root. The panel checks
 that the roots match before reading gates or runs, and before writing. If the roots
 differ, it shows only OpenSpec data. While one run is still in progress, `run/show`
@@ -201,11 +203,16 @@ gate again rather than retrying the decision. On reconnect, the client calls
 had no effect.
 
 The server and `sdd watch` monitor the same sources: artifacts, worktrees, gates,
-checks, and runs. Notifications are prompts to reread state, not a journal:
-`state/changed` with `{initial: false}`, `run/progress` with `{id, kind, phase, state}`,
-and `gate/pending` with `{change, step, attempt, post}`. In `sdd watch --json`, each
-event is a separate line of the form `{schema: 1, method, params}`. Only `watch`
-starts with `initial: true`.
+checks, and runs. The server sends `state/changed` with `{initial: true}` once after
+its first scan, even if a source failed, so the client can reconcile any earlier
+reads. Existing gates and runs are not emitted as new transitions in that scan.
+Source failures are logged to stderr on a best-effort basis; later scans retry them.
+When a source is read successfully for the first time after an error, the server
+asks the client to reread rather than reporting its existing records as new.
+Subsequent notifications are `state/changed` with `{initial: false}`, `run/progress` with
+`{id, kind, phase, state}`, and `gate/pending` with `{change, step, attempt, post}`.
+Notifications are prompts to reread state, not a journal. `sdd watch --json` still
+starts with `initial: true`; each event is a line of the form `{schema: 1, method, params}`.
 
 ## Features
 

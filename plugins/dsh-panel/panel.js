@@ -322,7 +322,17 @@ function createEntry(ctx, executable, session, target, forget) {
 }
 
 async function handshake(rpc, signal) {
-  const value = await rpc.request('initialize', { protocol: 1 }, { signal: deadline(signal) });
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const waiting = AbortSignal.any([signal, timeout]);
+  let value;
+  try {
+    value = await rpc.request('initialize', { protocol: 1 }, { signal: waiting });
+  } catch (error) {
+    if (error?.code === 'ABORT_ERR' && timeout.aborted && error.cause === timeout.reason) {
+      throw new PanelError('initialize-timeout', `sdd не ответил на initialize за ${timeoutMs / 1_000} с.`, { cause: error });
+    }
+    throw error;
+  }
   if (value?.protocol !== 1 || !isAbsoluteRoot(value.root) || !Array.isArray(value.methods)
       || !Object.values(parts).every(method => value.methods.includes(method))) {
     throw new PanelError('protocol-version', 'Бинарь sdd не поддерживает нужные методы протокола 1.');

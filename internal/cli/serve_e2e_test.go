@@ -69,6 +69,14 @@ func (s subprocessSDD) run(t *testing.T, args ...string) []byte {
 
 func (s subprocessSDD) start(t *testing.T, env []string, args ...string) *liveSDD {
 	t.Helper()
+	return s.startWithDiagnostics(t, env, nil, args...)
+}
+
+// A separate diagnostics sink lets the backpressure test keep stderr full.
+func (s subprocessSDD) startWithDiagnostics(
+	t *testing.T, env []string, diagnostics io.Writer, args ...string,
+) *liveSDD {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	t.Cleanup(cancel)
 	cmd := s.command(ctx, args...)
@@ -81,7 +89,10 @@ func (s subprocessSDD) start(t *testing.T, env []string, args ...string) *liveSD
 	t.Cleanup(func() { _ = stdout.Close() })
 	defer childOut.Close()
 	proc := &liveSDD{cmd: cmd, stdin: stdin, stdout: stdout, stderr: &bytes.Buffer{}, ctx: ctx}
-	cmd.Stdout, cmd.Stderr = childOut, proc.stderr
+	if diagnostics == nil {
+		diagnostics = proc.stderr
+	}
+	cmd.Stdout, cmd.Stderr = childOut, diagnostics
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
 		if !proc.waited {
@@ -386,6 +397,15 @@ func waitForPendingGate(t *testing.T, c *subprocessRPC, g subprocessGate) {
 	})
 }
 
+func initialObservation(msg rpcMessage) bool {
+	if msg.Method != "state/changed" {
+		return false
+	}
+	var change observe.StateChanged
+	err := json.Unmarshal(msg.Params, &change)
+	return err == nil && change.Initial
+}
+
 func TestServeSubprocessRunAndReconnect(t *testing.T) {
 	root := runnableProject(t)
 	installHeldPi(t)
@@ -394,6 +414,7 @@ func TestServeSubprocessRunAndReconnect(t *testing.T) {
 	client := sdd.connect(t, agent.env())
 	status := client.call(t, "status", nil)
 	require.JSONEq(t, string(sdd.run(t, "status", "--json")), string(status))
+	client.event(t, initialObservation)
 
 	runParams := map[string]string{"change": "demo", "step": "1", "agent": "pi"}
 	client.send(t, "", "step/run", runParams)
@@ -423,6 +444,7 @@ func TestServeSubprocessRunAndReconnect(t *testing.T) {
 	old := readGate(t, client.call(t, "gate/list", nil))
 	require.Equal(t, first, old)
 	require.Equal(t, gate.StatePending, old.State)
+	client.event(t, initialObservation)
 	checkGateSubprocessDecisions(t, sdd, client, old)
 	client.close(t)
 }
@@ -674,6 +696,7 @@ func TestServeSubprocessInterruptsOwnedRun(t *testing.T) {
 			require.Len(t, initial.Runs, 1)
 			otherID := initial.Runs[0].ID
 			require.NotEmpty(t, otherID)
+			client.event(t, initialObservation)
 
 			client.send(t, "running", "step/run", map[string]string{"change": "demo", "step": "1", "agent": "pi"})
 			ownedPID := owned.pid(t)
