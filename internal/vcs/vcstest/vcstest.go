@@ -68,6 +68,12 @@ func Commit(t testing.TB, dir string, files map[string]string) {
 	Git(t, dir, args...)
 }
 
+// CommitTree creates a fixture commit object with the fixture identity.
+func CommitTree(t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	return Git(t, dir, slices.Concat(commitIdentity, append([]string{"commit-tree"}, args...))...)
+}
+
 func Write(t testing.TB, dir string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {

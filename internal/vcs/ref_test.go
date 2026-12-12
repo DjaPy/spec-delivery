@@ -72,7 +72,7 @@ func TestAdvanceChainDoesNotDereferenceLateAlias(t *testing.T) {
 	dir := vcstest.Init(t, map[string]string{"file": "base"})
 	base := vcstest.Git(t, dir, "rev-parse", "HEAD")
 	tree := vcstest.Git(t, dir, "rev-parse", "HEAD^{tree}")
-	next := vcstest.Git(t, dir, "commit-tree", tree, "-p", base, "-m", "переход")
+	next := vcstest.CommitTree(t, dir, tree, "-p", base, "-m", "переход")
 	ref := "refs/heads/sdd-chains-v2/selected/chain"
 	target := "refs/heads/sdd-chains-v2/sibling/chain"
 	vcstest.Git(t, dir, "update-ref", ref, base)
