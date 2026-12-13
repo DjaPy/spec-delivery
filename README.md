@@ -16,9 +16,9 @@ See the [architecture](docs/architecture.md) for the component layout, the
 
 ## Installation
 
-The first prerelease, `v0.1.0-rc.1`, is being prepared and has not been published yet.
-Once released, binaries for macOS and Linux will be available on
-[GitHub Releases](https://github.com/djapy/spec-delivery/releases). Windows is not yet supported.
+The first prerelease, `v0.1.0-rc.1`, is available on
+[GitHub Releases](https://github.com/djapy/spec-delivery/releases) with binaries for macOS and Linux.
+Windows is not yet supported.
 
 To build from a local checkout, you need Go 1.27.5 or later (see [go.mod](go.mod)):
 
